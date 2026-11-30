@@ -1027,6 +1027,272 @@ renderStudent = function (){
   document.body.classList.toggle('notmg', noTmg());
 };
 document.head.insertAdjacentHTML('beforeend', '<style>body.notmg [data-tab="res"],body.notmg [data-act="fcFilt"][data-f="deck"],body.notmg .reslinks{display:none!important}</style>');
+
+/* =====================================================================
+   v19: "On track" drop-down (pace + missed items), flashcard progress saved
+   to the student's account, Pomodoro focus timer, pinned students (tutor).
+   ===================================================================== */
+
+/* ---------- On track (one line, opens on tap) ---------- */
+function studyDays(plan){ return [...new Set(plan.filter(x => x.type !== 'Session').map(x => x.date))].sort(); }
+function trackInfo(d){
+  const t = today(), st = d.student, plan = d.plan.filter(x => x.type !== 'Session');
+  const behind = plan.filter(x => x.date < t && !x.done && x.type !== 'Exam');
+  const days = studyDays(plan), past = days.filter(x => x < t), future = days.filter(x => x >= t);
+  const perDay = past.length ? plan.filter(x => x.date < t).length / past.length : (plan.length / Math.max(days.length, 1));
+  const daysBehind = behind.length ? Math.max(1, Math.round(behind.length / Math.max(perDay, 1))) : 0;
+  const lastDay = days.length ? days[days.length - 1] : t;
+  const lastContent = (plan.filter(x => x.type !== 'Exam').map(x => x.date).sort().pop()) || lastDay;
+  // projected end: the remaining study days, plus the days the student is behind
+  let proj = lastContent;
+  if (daysBehind) {
+    const offs = new Set([0,1,2,3,4,5,6].filter(w => !days.some(x => new Date(x + 'T12:00:00').getDay() === w)));
+    let n = daysBehind, x = lastContent;
+    while (n > 0) { x = addDays(x, 1); if (!offs.has(new Date(x + 'T12:00:00').getDay())) n--; }
+    proj = x;
+  }
+  const win = past.slice(-12), wItems = plan.filter(x => win.includes(x.date) && x.type !== 'Exam');
+  const pace = wItems.length ? Math.round(wItems.filter(x => x.done).length / wItems.length * 100) : null;
+  const doneAll = plan.filter(x => x.done).length;
+  const exam = st.examDate || '';
+  const late = exam && proj >= exam;
+  const level = !behind.length ? 'ok' : (late || daysBehind > 3) ? 'bad' : 'warn';
+  return {t, st, behind, daysBehind, lastContent, proj, pace, exam, late, level, doneAll, total: plan.length};
+}
+function ontrackHtml(d){
+  const k = trackInfo(d), st = k.st;
+  if (st.finished || !d.plan.length) return '';
+  const head = k.level === 'ok'
+    ? `<b>On track</b><span class="muted"> · plan finishes ${esc(fmtShort(k.lastContent))} as planned</span>`
+    : `<b>${k.behind.length} missed item${k.behind.length > 1 ? 's' : ''} · about ${k.daysBehind} day${k.daysBehind > 1 ? 's' : ''} behind</b><span class="muted"> · at this pace you finish ${esc(fmtShort(k.proj))} (plan: ${esc(fmtShort(k.lastContent))})</span>`;
+  const byDate = {};
+  k.behind.slice().sort((a, b) => a.date < b.date ? -1 : 1).forEach(x => (byDate[x.date] = byDate[x.date] || []).push(x));
+  const dates = Object.keys(byDate), shown = dates.slice(-6), hidden = dates.length - shown.length;
+  const opt = {admin: false, canMove: st.canReschedule};
+  const kp = k.behind.length ? keepUpPreview(d.plan, st) : null;
+  return `<details class="card ontrack ot-${k.level}" ${S.otOpen ? 'open' : ''}>
+    <summary><span class="ot-dot"></span><span class="grow">${head}</span><span class="ot-chev">▾</span></summary>
+    <div class="ot-body">
+      <div class="ot-stats">
+        <div><span>Items done</span><b>${k.total ? Math.round(k.doneAll / k.total * 100) : 0}%</b></div>
+        <div><span>Last 2 weeks</span><b>${k.pace === null ? '—' : k.pace + '%'}</b><i>of planned items done</i></div>
+        <div><span>Finish</span><b class="${k.late ? 'tbad' : ''}">${esc(fmtShort(k.proj))}</b><i>${k.exam ? 'exam ' + esc(fmtShort(k.exam)) : 'no exam date'}</i></div>
+      </div>
+      ${k.late ? `<div class="ot-warn">At this pace the plan runs into your exam. Use <b>Keep up</b> below, or message Dr. Karim so we adjust it.</div>` : ''}
+      ${k.behind.length ? `<div class="ot-list">${hidden ? `<div class="small muted">+ ${hidden} older day${hidden > 1 ? 's' : ''} not shown</div>` : ''}${shown.map(dt => `<div class="ot-day"><div class="ot-date">${esc(fmtShort(dt))}</div>${byDate[dt].map(x => itemHtml(x, opt, false)).join('')}</div>`).join('')}</div>
+        ${st.canReschedule ? `<div class="row kb-btns"><button class="btn red" data-act="keepUp">${ic('refresh','sm')} Keep up${kp && kp.total ? ' · +' + kp.per + ' Qs/day' : ''}</button><button class="linkbtn" data-act="catchUp">or catch up faster (next 3–5 days)</button></div>` : '<div class="small muted">Ask Dr. Karim to reschedule these.</div>'}`
+      : `<div class="small muted">Nothing missed. Keep ticking items off as you go so this stays accurate.</div>`}
+    </div></details>`;
+}
+behindBanner = function (){ return ''; };
+document.addEventListener('toggle', e => { if (e.target.classList && e.target.classList.contains('ontrack')) S.otOpen = e.target.open; }, true);
+
+/* ---------- flashcard progress saved to the student's account ---------- */
+function fcPack(st){ return Object.keys(st).map(id => { const c = st[id]; return [id, c.box || 0, String(c.due || '').replace(/-/g, ''), (c.t || 0).toString(36)].join(':'); }).join(';'); }
+function fcUnpack(s){
+  const o = {}; String(s || '').split(';').forEach(p => { const [id, box, due, tt] = p.split(':'); if (!id || !due) return;
+    o[id] = {box: Number(box) || 0, due: due.slice(0, 4) + '-' + due.slice(4, 6) + '-' + due.slice(6, 8), t: parseInt(tt || '0', 36) || 0}; });
+  return o;
+}
+function fcMergeServer(){
+  if (!S.data || !S.data.stats || S._fcMerged === S.data) return; S._fcMerged = S.data;
+  const srv = fcUnpack(S.data.stats.fc), loc = flashState(); let changed = false, push = false;
+  Object.keys(srv).forEach(id => { if (!loc[id] || (srv[id].t || 0) > (loc[id].t || 0)) { loc[id] = srv[id]; changed = true; } });
+  Object.keys(loc).forEach(id => { if (!srv[id] || (loc[id].t || 0) > (srv[id].t || 0)) push = true; });
+  if (changed) store.set('sp:fc:' + AUTH.s, loc);
+  if (push) fcSaveSoon();
+}
+let _fcTimer = null;
+function fcSaveSoon(){
+  if (typeof isDemoMode === 'function' && isDemoMode()) return;
+  clearTimeout(_fcTimer);
+  _fcTimer = setTimeout(() => { call('statSave', {fc: fcPack(flashState())}).catch(() => {}); }, 2500);
+}
+const _fcAnswerV19 = fcAnswer;
+fcAnswer = function (ok){
+  const id = (S.fcQueue || [])[0];
+  _fcAnswerV19(ok);
+  if (!id) return;
+  const st = flashState(); if (st[id]) { st[id].t = Math.floor(Date.now() / 60000); store.set('sp:fc:' + AUTH.s, st); }
+  fcSaveSoon();
+};
+window.addEventListener('pagehide', () => { if (_fcTimer) { clearTimeout(_fcTimer); _fcTimer = null; try { navigator.sendBeacon && navigator.sendBeacon(API_URL, JSON.stringify({action: 'statSave', auth: AUTH, payload: {fc: fcPack(flashState())}})); } catch (e) {} } });
+
+/* ---------- Pomodoro focus timer ---------- */
+const POMO_KEY = () => 'sp:pomo:' + (AUTH.s || 'x');
+function pomo(){ return Object.assign({mode: 25, phase: 'focus', running: false, endAt: 0, left: 25 * 60, goal: 6, startedAt: 0}, store.get(POMO_KEY()) || {}); }
+function pomoSet(p){ store.set(POMO_KEY(), p); }
+function focusLog(){ const srv = (S.data && S.data.stats && S.data.stats.focus) || {}, loc = store.get('sp:focus:' + AUTH.s) || {}; const o = Object.assign({}, srv); Object.keys(loc).forEach(k => { o[k] = Math.max(o[k] || 0, loc[k]); }); return o; }
+function addFocus(min){
+  if (min <= 0) return; const t = today(), loc = store.get('sp:focus:' + AUTH.s) || {}, cur = focusLog()[t] || 0;
+  loc[t] = cur + min; store.set('sp:focus:' + AUTH.s, loc);
+  if (S.data && S.data.stats) { S.data.stats.focus = S.data.stats.focus || {}; S.data.stats.focus[t] = loc[t]; }
+  if (!(typeof isDemoMode === 'function' && isDemoMode())) call('statSave', {focus: {[t]: loc[t]}}).catch(() => {});
+}
+function pomoLeft(p){ return p.running ? Math.max(0, Math.round((p.endAt - Date.now()) / 1000)) : p.left; }
+const mmss = s => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+const hm = m => m >= 60 ? Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm' : m + 'm';
+function pomoBreak(p){ return p.mode === 50 ? 10 : 5; }
+function beep(){
+  try { const a = new (window.AudioContext || window.webkitAudioContext)(); [0, .35, .7].forEach(s => { const o = a.createOscillator(), g = a.createGain(); o.frequency.value = 880; o.connect(g); g.connect(a.destination); g.gain.setValueAtTime(.18, a.currentTime + s); g.gain.exponentialRampToValueAtTime(.001, a.currentTime + s + .3); o.start(a.currentTime + s); o.stop(a.currentTime + s + .3); }); } catch (e) {}
+}
+function notify(msg){ try { if ('Notification' in window && Notification.permission === 'granted') new Notification('Study Planner', {body: msg}); } catch (e) {} }
+function pomoTick(){
+  const p = pomo();
+  if (p.running && Date.now() >= p.endAt) {
+    if (p.phase === 'focus') {
+      addFocus(p.mode); beep(); notify('Focus done 🍅 Take a ' + pomoBreak(p) + '-minute break.');
+      Object.assign(p, {phase: 'break', running: true, endAt: Date.now() + pomoBreak(p) * 60000, left: pomoBreak(p) * 60});
+      toast('🍅 ' + p.mode + ' min done — ' + pomoBreak(p) + ' min break');
+    } else {
+      beep(); notify('Break over — ready for the next focus block?');
+      Object.assign(p, {phase: 'focus', running: false, left: p.mode * 60, endAt: 0});
+      toast('Break over — start the next focus block when ready');
+    }
+    pomoSet(p);
+  }
+  pomoPaint();
+}
+function pomoPaint(){
+  const p = pomo(), left = pomoLeft(p), pill = document.getElementById('pomoPill');
+  if (pill) { pill.classList.toggle('on', p.running); pill.classList.toggle('brk', p.phase === 'break'); pill.querySelector('b').textContent = p.running || left !== p.mode * 60 ? mmss(left) : 'Focus'; }
+  const panel = document.getElementById('pomoPanel'); if (!panel) return;
+  const total = (p.phase === 'focus' ? p.mode : pomoBreak(p)) * 60, frac = 1 - left / total;
+  panel.querySelector('.pm-time').textContent = mmss(left);
+  panel.querySelector('.pm-phase').textContent = p.phase === 'focus' ? 'Focus' : 'Break';
+  panel.querySelector('.pm-ring').style.setProperty('--p', Math.round(frac * 100));
+  panel.querySelector('[data-pm="go"]').innerHTML = p.running ? '❚❚ Pause' : (left < total ? '▶ Resume' : '▶ Start');
+  panel.classList.toggle('brk', p.phase === 'break');
+  const log = focusLog(), t = today(), tm = log[t] || 0, goal = (Number(p.goal) || 6) * 60;
+  panel.querySelector('.pm-today').innerHTML = `<b>${hm(tm)}</b> focused today <span class="muted">· goal ${p.goal} h</span>`;
+  panel.querySelector('.pm-bar i').style.width = Math.min(100, Math.round(tm / goal * 100)) + '%';
+  const week = [...Array(7)].map((_, i) => addDays(t, i - 6)), mx = Math.max(goal, ...week.map(dd => log[dd] || 0));
+  panel.querySelector('.pm-week').innerHTML = week.map(dd => `<div title="${esc(fmtShort(dd))}: ${hm(log[dd] || 0)}"><i style="height:${Math.round((log[dd] || 0) / mx * 100)}%"></i><span>${'SMTWTFS'[new Date(dd + 'T12:00:00').getDay()]}</span></div>`).join('');
+  panel.querySelectorAll('[data-pm-mode]').forEach(b => b.classList.toggle('on', Number(b.dataset.pmMode) === p.mode));
+}
+function pomoPanelHtml(){
+  return `<div id="pomoPanel" class="pm-panel"><div class="pm-head"><b>🍅 Focus timer</b><button class="iconbtn" data-pm="close" title="Close">${ic('x','sm')}</button></div>
+    <div class="pm-modes"><button data-pm-mode="25">25 / 5</button><button data-pm-mode="50">50 / 10</button></div>
+    <div class="pm-ring"><div><div class="pm-phase">Focus</div><div class="pm-time">25:00</div></div></div>
+    <div class="row pm-btns"><button class="btn primary" data-pm="go">▶ Start</button><button class="btn" data-pm="reset">Reset</button></div>
+    <div class="pm-today"></div><div class="pm-bar"><i></i></div>
+    <div class="pm-week"></div>
+    <div class="small muted pm-tip">Phone away, one tab open. Every finished focus block is logged to your day, so you and Dr. Karim can see your real study hours.</div>
+    <label class="small muted pm-goal">Daily goal <select data-pm="goal">${[3,4,5,6,7,8,9,10].map(h => `<option value="${h}">${h} h</option>`).join('')}</select></label></div>`;
+}
+function pomoMount(){
+  if (S.mode !== 'student' || !S.data) return;
+  const bar = document.querySelector('.topbar'); if (!bar || document.getElementById('pomoPill')) return;
+  bar.insertAdjacentHTML('beforeend', `<button id="pomoPill" class="pomo-pill" data-pm="open" title="Focus timer"><span>🍅</span><b>Focus</b></button>`);
+  pomoPaint();
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-pm],[data-pm-mode]'); if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  const p = pomo(), act = b.dataset.pm;
+  if (b.dataset.pmMode) { if (p.running) return toast('Pause or reset first to change the length'); p.mode = Number(b.dataset.pmMode); p.phase = 'focus'; p.left = p.mode * 60; pomoSet(p); return pomoPaint(); }
+  if (act === 'open') {
+    if (document.getElementById('pomoPanel')) { document.getElementById('pomoPanel').remove(); return; }
+    document.body.insertAdjacentHTML('beforeend', pomoPanelHtml());
+    const sel = document.querySelector('[data-pm="goal"]'); sel.value = String(p.goal || 6);
+    sel.addEventListener('change', () => { const q = pomo(); q.goal = Number(sel.value); pomoSet(q); pomoPaint(); });
+    try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch (er) {}
+    return pomoPaint();
+  }
+  if (act === 'close') { const el = document.getElementById('pomoPanel'); if (el) el.remove(); return; }
+  if (act === 'go') {
+    if (p.running) { p.left = pomoLeft(p); p.running = false; }
+    else { const left = pomoLeft(p); p.left = left; p.running = true; p.endAt = Date.now() + left * 1000; }
+    pomoSet(p); return pomoPaint();
+  }
+  if (act === 'reset') {
+    if (p.phase === 'focus') { const done = Math.floor((p.mode * 60 - pomoLeft(p)) / 60); if (done >= 1) { addFocus(done); toast(hm(done) + ' logged'); } }
+    Object.assign(p, {phase: 'focus', running: false, left: p.mode * 60, endAt: 0}); pomoSet(p); return pomoPaint();
+  }
+}, true);
+setInterval(pomoTick, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pomoTick(); });
+
+/* ---------- render hooks (student) ---------- */
+const _renderStudentV19 = renderStudent;
+renderStudent = function (){
+  _renderStudentV19();
+  if (S.mode !== 'student' || !S.data) return;
+  fcMergeServer();
+  const pane = document.getElementById('pane');
+  if (pane && (S.tab === 'home' || S.tab === 'week') && !document.querySelector('.ontrack')) pane.insertAdjacentHTML('beforebegin', ontrackHtml(S.data));
+  pomoMount();
+};
+
+/* ---------- pinned students (tutor dashboard) ---------- */
+const _ovCardV19 = ovCard;
+ovCard = function (s, t){
+  const h = _ovCardV19(s, t);
+  return h.replace('<b class="sc-name">', `<button class="pinbtn ${s.pinned ? 'on' : ''}" data-act="pinStu" data-id="${esc(s.id)}" title="${s.pinned ? 'Unpin' : 'Pin to the top'}">📌</button><b class="sc-name">`)
+    .replace('<div class="scard"', `<div class="scard${s.pinned ? ' pinned' : ''}"`);
+};
+const _renderOverviewV19 = renderOverview;
+renderOverview = function (){
+  _renderOverviewV19();
+  if (S.ovTable || !S.over) return;
+  const col = document.querySelector('.ovcols > div'), pins = [...document.querySelectorAll('.ovcols .scards .scard.pinned')];
+  if (!col || !pins.length) return;
+  col.insertAdjacentHTML('afterbegin', `<h2 class="ovh">📌 Pinned <span class="pill">${pins.length}</span></h2><div class="scards pinsec"></div>`);
+  const box = col.querySelector('.pinsec'); pins.forEach(el => box.appendChild(el));
+  col.querySelectorAll('.scards:not(.pinsec)').forEach(g => { if (!g.querySelector('.scard') && !g.querySelector('.empty')) g.innerHTML = '<div class="empty">—</div>'; });
+};
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-act="pinStu"]'); if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  const s = (S.over && S.over.students || []).find(x => x.id === b.dataset.id); if (!s) return;
+  s.pinned = !s.pinned; store.set('sp:admin:over', {t: Date.now(), d: S.over}); renderOverview();
+  try { await call('pin', {id: s.id, on: s.pinned}); } catch (er) { s.pinned = !s.pinned; renderOverview(); toast("Couldn't save the pin — try again"); }
+}, true);
+
+document.head.insertAdjacentHTML('beforeend', `<style>
+.ontrack{padding:0;overflow:hidden}
+.ontrack summary{display:flex;align-items:center;gap:10px;padding:13px 16px;cursor:pointer;list-style:none;font-size:14px}
+.ontrack summary::-webkit-details-marker{display:none}
+.ot-dot{width:10px;height:10px;border-radius:50%;flex:none;background:#22c55e;box-shadow:0 0 0 4px rgba(34,197,94,.15)}
+.ot-warn .ot-dot,.ontrack.ot-warn .ot-dot{background:#f59e0b;box-shadow:0 0 0 4px rgba(245,158,11,.18)}
+.ontrack.ot-bad .ot-dot{background:#ef4444;box-shadow:0 0 0 4px rgba(239,68,68,.15)}
+.ontrack.ot-bad{border-color:#fecaca}.ontrack.ot-warn{border-color:#fde68a}
+.ot-chev{transition:transform .2s;color:var(--muted);display:flex}
+.ontrack[open] .ot-chev{transform:rotate(180deg)}
+.ot-body{padding:0 16px 16px;border-top:1px solid var(--line)}
+.ot-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:14px 0}
+.ot-stats>div{background:var(--bg,#f8fafc);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.ot-stats span{display:block;font-size:11.5px;color:var(--muted);font-weight:600}.ot-stats b{font-size:18px}.ot-stats i{display:block;font-style:normal;font-size:11px;color:var(--muted)}
+.ot-stats b.tbad{color:#dc2626}
+.ot-warn{background:#fef2f2;border:1px solid #fecaca;color:#991b1b;border-radius:12px;padding:10px 12px;font-size:13px;margin-bottom:12px}
+.ot-list{max-height:340px;overflow:auto;margin-bottom:12px}
+.ot-day{margin-top:8px}.ot-date{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:6px 0 2px}
+.pomo-pill{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:#fff;border-radius:999px;padding:6px 12px;font:600 13px var(--font);cursor:pointer;margin-left:8px}
+.pomo-pill b{font-variant-numeric:tabular-nums}
+.pomo-pill.on{background:#fff1f2;border-color:#fecdd3;color:#be123c}.pomo-pill.on.brk{background:#ecfdf5;border-color:#a7f3d0;color:#047857}
+.pm-panel{position:fixed;top:70px;right:20px;z-index:60;width:300px;background:#fff;border:1px solid var(--line);border-radius:20px;box-shadow:0 20px 50px rgba(15,23,42,.18);padding:16px;animation:pmin .18s ease}
+@keyframes pmin{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+.pm-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.pm-modes{display:flex;gap:6px;background:var(--bg,#f1f5f9);padding:3px;border-radius:10px;margin-bottom:12px}
+.pm-modes button{flex:1;border:0;background:transparent;border-radius:8px;padding:6px;font:600 12.5px var(--font);cursor:pointer;color:var(--muted)}
+.pm-modes button.on{background:#fff;color:var(--ink);box-shadow:0 1px 3px rgba(15,23,42,.12)}
+.pm-ring{--p:0;width:170px;height:170px;margin:4px auto 12px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(#f43f5e calc(var(--p)*1%),#ffe4e6 0)}
+.pm-panel.brk .pm-ring{background:conic-gradient(#10b981 calc(var(--p)*1%),#d1fae5 0)}
+.pm-ring>div{width:146px;height:146px;border-radius:50%;background:#fff;display:grid;place-content:center;text-align:center}
+.pm-time{font-size:34px;font-weight:800;font-variant-numeric:tabular-nums}.pm-phase{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.pm-btns{justify-content:center;gap:8px;margin-bottom:14px}
+.pm-today{font-size:13.5px}.pm-bar{height:6px;border-radius:4px;background:#f1f5f9;margin:6px 0 12px;overflow:hidden}.pm-bar i{display:block;height:100%;background:#f43f5e;border-radius:4px}
+.pm-week{display:flex;gap:6px;align-items:flex-end;height:54px;margin-bottom:10px}
+.pm-week>div{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;gap:3px}
+.pm-week i{display:block;width:100%;min-height:2px;background:#fda4af;border-radius:4px}.pm-week span{font-size:10px;color:var(--muted)}
+.pm-tip{margin-bottom:8px}.pm-goal select{margin-left:6px;border:1px solid var(--line);border-radius:8px;padding:2px 6px}
+@media (max-width:640px){.pm-panel{left:12px;right:12px;width:auto;top:auto;bottom:80px}.pomo-pill{margin-left:4px;padding:6px 10px}}
+.scard{position:relative}
+.pinbtn{border:0;padding:0 4px 0 0;vertical-align:1px;background:transparent;font-size:14px;cursor:pointer;opacity:.25;filter:grayscale(1);transition:.15s;z-index:2}
+.scard:hover .pinbtn{opacity:.6}.pinbtn.on{opacity:1!important;filter:none}
+.scard.pinned{border-color:#c7d2fe;box-shadow:0 0 0 2px rgba(99,102,241,.12)}
+</style>`);
+
 </script>
 </body>
 </html>
