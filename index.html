@@ -1017,6 +1017,16 @@ document.head.insertAdjacentHTML('beforeend', `<style>
 .dklock svg{width:12px;height:12px;flex:none}
 </style>`);
 
+
+/* v18: students without The Match Guy resources (Students tab "noTmg" = TRUE): no HY files tab, no ready-made decks */
+function noTmg(){ return S.mode === 'student' && !!(S.data && S.data.student && S.data.student.noTmg); }
+const _renderStudentNT = renderStudent;
+renderStudent = function (){
+  if (noTmg()) { if (S.tab === 'res') S.tab = 'home'; if (S.fcFilt === 'deck') { S.fcFilt = 'all'; S.deckOpen = null; } }
+  _renderStudentNT();
+  document.body.classList.toggle('notmg', noTmg());
+};
+document.head.insertAdjacentHTML('beforeend', '<style>body.notmg [data-tab="res"],body.notmg [data-act="fcFilt"][data-f="deck"],body.notmg .reslinks{display:none!important}</style>');
 </script>
 </body>
 </html>
