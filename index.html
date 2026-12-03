@@ -1293,6 +1293,25 @@ document.head.insertAdjacentHTML('beforeend', `<style>
 .scard.pinned{border-color:#c7d2fe;box-shadow:0 0 0 2px rgba(99,102,241,.12)}
 </style>`);
 
+/* v20: keyboard shortcuts for flashcards — Space/Enter: show answer, then "I knew it"; A or 1: Again */
+(function(){
+  function vis(el){ return el && el.offsetParent !== null; }
+  document.addEventListener('keydown', function(e){
+    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+    var t = e.target, tag = (t && t.tagName) || '';
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag) || (t && t.isContentEditable)) return;
+    var k = e.key, knew = document.querySelector('[data-act="fcAns"][data-ok="1"]'), again = document.querySelector('[data-act="fcAns"][data-ok="0"]');
+    if (k === ' ' || k === 'Spacebar' || k === 'Enter') {
+      if (tag === 'BUTTON' && k === 'Enter') return;
+      if (vis(knew)) { e.preventDefault(); knew.click(); return; }
+      var flip = [].slice.call(document.querySelectorAll('[data-act="fcFlip"]')).filter(vis)[0];
+      if (flip) { e.preventDefault(); flip.click(); }
+    } else if (k === 'a' || k === 'A' || k === '1') {
+      if (vis(again)) { e.preventDefault(); again.click(); }
+    }
+  });
+  document.head.insertAdjacentHTML('beforeend', '<style>@media (hover:hover) and (pointer:fine){.fcbtns::after{content:"Keyboard: Space = I knew it · A = Again";grid-column:1/-1;text-align:center;font-size:12px;color:var(--muted)}.fc-hint::after{content:" · or press Space"}}</style>');
+})();
 </script>
 </body>
 </html>
