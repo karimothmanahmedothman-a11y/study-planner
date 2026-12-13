@@ -1565,6 +1565,126 @@ window.addEventListener('click', e => {
 document.head.insertAdjacentHTML('beforeend', `<style>
 .sessfc{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:#f5f8ff;border:1px solid #dfe7fb;border-radius:14px;padding:10px 12px;margin:0 0 12px;font-size:14px}
 </style>`);
+
+/* =====================================================================
+   v23: Anki-style spaced repetition (Again / Hard / Good / Easy),
+        one-tap score logging after a QBank item, and an "Open Synapse" button
+   ===================================================================== */
+/* ---- progress format keeps interval + ease so other devices get them too ---- */
+fcPack = function (st){ return Object.keys(st).map(id => { const c = st[id]; return [id, c.box || 0, String(c.due || '').replace(/-/g, ''), (c.t || 0).toString(36), c.ivl != null ? c.ivl : '', c.ef ? Math.round(c.ef * 100) : ''].join(':'); }).join(';'); };
+fcUnpack = function (s){
+  const o = {}; String(s || '').split(';').forEach(p => { const [id, box, due, tt, ivl, ef] = p.split(':'); if (!id || !due) return;
+    const c = {box: Number(box) || 0, due: due.slice(0, 4) + '-' + due.slice(4, 6) + '-' + due.slice(6, 8), t: parseInt(tt || '0', 36) || 0};
+    if (ivl !== undefined && ivl !== '') c.ivl = Number(ivl) || 0; if (ef) c.ef = Number(ef) / 100; o[id] = c; });
+  return o;
+};
+const SRS_BOX_IVL = [0, 1, 3, 7, 14, 30];
+function srsPrev(c){ if (!c) return {ivl: 0, ef: 2.5, reps: 0, lapses: 0, isNew: true}; return {ivl: c.ivl != null ? c.ivl : SRS_BOX_IVL[c.box || 0] || 0, ef: c.ef || 2.5, reps: c.reps || (c.box || 0), lapses: c.lapses || 0, isNew: false}; }
+function srsNext(c, g){
+  const p = srsPrev(c); let ivl, ef = p.ef, reps = p.reps, lapses = p.lapses;
+  if (g === 1) { ivl = 0; ef = Math.max(1.3, ef - 0.2); lapses += (p.ivl >= 1 ? 1 : 0); reps = 0; }
+  else if (p.ivl < 1) { ivl = g === 2 ? 1 : g === 3 ? 1 : 4; if (g === 4) ef = ef + 0.15; reps++; }   // new or relearning card
+  else {
+    if (g === 2) { ivl = Math.max(p.ivl + 1, Math.round(p.ivl * 1.2)); ef = Math.max(1.3, ef - 0.15); }
+    else if (g === 3) { ivl = Math.max(p.ivl + 1, Math.round(p.ivl * ef)); }
+    else { ivl = Math.max(p.ivl + 2, Math.round(p.ivl * ef * 1.3)); ef = ef + 0.15; }
+    reps++;
+  }
+  ivl = Math.min(ivl, 365);
+  const box = ivl >= 60 ? 5 : ivl >= 21 ? 4 : ivl >= 7 ? 3 : ivl >= 3 ? 2 : ivl >= 1 ? 1 : 0;   // box >= 4 = mastered (3+ weeks)
+  return {box, ivl, ef: Math.round(ef * 100) / 100, reps, lapses, due: addDays(today(), ivl)};
+}
+function srsLabel(d){ return d < 1 ? '<10m' : d < 30 ? d + 'd' : d < 365 ? (Math.round(d / 3) / 10) + 'mo' : '1y'; }
+function srsButtonsHtml(id){
+  const c = flashState()[id], lab = g => g === 1 ? '<10m' : srsLabel(srsNext(c, g).ivl);
+  return `<div class="fcbtns srs4">
+    <button class="btn srs1" data-act="fcGrade" data-g="1"><b>Again</b><small>${lab(1)}</small></button>
+    <button class="btn srs2" data-act="fcGrade" data-g="2"><b>Hard</b><small>${lab(2)}</small></button>
+    <button class="btn srs3" data-act="fcGrade" data-g="3"><b>Good</b><small>${lab(3)}</small></button>
+    <button class="btn srs4b" data-act="fcGrade" data-g="4"><b>Easy</b><small>${lab(4)}</small></button>
+  </div><div class="small muted srskeys">Keys: Space = show answer · 1 Again · 2 Hard · 3 Good · 4 Easy</div>`;
+}
+const _flashHtmlV23 = flashHtml;
+flashHtml = function (d){
+  let h = _flashHtmlV23(d);
+  const id = (S.fcQueue || [])[0];
+  if (!id || !S.fcFlip) return h;
+  return h.replace(/<div class="fcbtns">[\s\S]*?<\/button><\/div>/, srsButtonsHtml(id));
+};
+function srsGrade(g){
+  const id = (S.fcQueue || [])[0]; if (!id) return;
+  const before = flashState()[id] ? Object.assign({}, flashState()[id]) : null;
+  const next = srsNext(before, g);
+  fcAnswer(g > 1);                                   // keeps warm-up streaks, syncing and the round going
+  const st = flashState(); st[id] = Object.assign(next, {t: Math.floor(Date.now() / 60000)});
+  store.set('sp:fc:' + (AUTH.s || 'admin'), st);
+  if (g === 1 && S.fcQueue) {                        // Anki-style: a failed card comes back a few cards later
+    const q = S.fcQueue.filter(x => x !== id); q.splice(Math.min(3, q.length), 0, id); S.fcQueue = q;
+  }
+  if (typeof fcSaveSoon === 'function') fcSaveSoon();
+  renderStudent();
+}
+window.addEventListener('click', e => {
+  const a = e.target.closest('[data-act="fcGrade"]'); if (!a) return;
+  e.preventDefault(); e.stopPropagation(); srsGrade(Number(a.dataset.g));
+}, true);
+document.addEventListener('keydown', e => {
+  if (S.mode !== 'student' || S.tab !== 'cards' || !(S.fcQueue || []).length) return;
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test((e.target.tagName || '')) || e.target.isContentEditable || document.querySelector('.modal,#dkModal')) return;
+  if ((e.key === ' ' || e.key === 'Enter') && !S.fcFlip) { e.preventDefault(); S.fcFlip = true; renderStudent(); return; }
+  if (S.fcFlip && /^[1-4]$/.test(e.key)) { e.preventDefault(); srsGrade(Number(e.key)); }
+});
+
+/* ---- score logging: correct-out-of-N box, and the score sheet opens by itself after ticking a QBank item ---- */
+function enhanceScoreSheet(){
+  const f = document.getElementById('qsForm'); if (!f || f.dataset.v23) return; f.dataset.v23 = '1';
+  const pct = f.querySelector('[name="percent"]'), qs = f.querySelector('[name="questions"]'); if (!pct || !qs) return;
+  const lab = document.createElement('label'); lab.className = 'f'; lab.innerHTML = 'Correct (number)<input type="number" name="correctN" min="0" max="400" inputmode="numeric" placeholder="e.g. 28">';
+  pct.closest('label').before(lab);
+  const cn = lab.querySelector('input');
+  const sync = () => { const n = Number(qs.value), c = Number(cn.value); if (n > 0 && cn.value !== '') pct.value = Math.round(Math.min(c, n) / n * 1000) / 10; };
+  cn.addEventListener('input', sync); qs.addEventListener('input', sync);
+  const hint = document.createElement('div'); hint.className = 'small muted'; hint.style.margin = '6px 0 0';
+  hint.textContent = 'Type how many you got right — the % fills in by itself.'; f.querySelector('.grid2').after(hint);
+  setTimeout(() => cn.focus(), 60);
+}
+new MutationObserver(() => enhanceScoreSheet()).observe(document.body, {childList: true});
+window.addEventListener('click', e => {
+  const cb = e.target.closest('input[data-act="tick"]'); if (!cb || S.mode !== 'student') return;
+  const row = cb.closest('[data-id]'); if (!row) return;
+  const id = row.dataset.id, wasDone = !!(findItem(id) || {}).done;
+  let tries = 0;
+  const check = () => {
+    const it = findItem(id);
+    if (it && !it.done && tries++ < 8) return setTimeout(check, 400);
+    if (!it || wasDone || !it.done || it.type !== 'Qbank' || !qCount(it.text)) return;
+    S._qsAsked = S._qsAsked || {}; if (S._qsAsked[id] || document.querySelector('.modal')) return;
+    S._qsAsked[id] = 1;
+    try { quickLog('qScore', id); } catch (err) {}
+  };
+  setTimeout(check, 400);
+}, true);
+
+/* ---- "Open Synapse" on QBank items that use Synapse ---- */
+function synapseUrl(){ const k = typeof pbExamKey === 'function' ? pbExamKey(S.data && S.data.student && S.data.student.exam) : 'step1'; return 'https://usmle.synapseqbank.com/' + k + '/home/create'; }
+const _itemHtmlV23 = itemHtml;
+itemHtml = function (x, opt, showDate){
+  let h = _itemHtmlV23(x, opt, showDate);
+  if (S.mode === 'admin' || x.type !== 'Qbank' || x.done || !/synapse/i.test(x.text)) return h;
+  const chip = `<div class="reslinks"><a class="reschip syn" href="${synapseUrl()}" target="_blank" rel="noopener">▶ Open Synapse · make this block</a></div>`;
+  return h.replace(/(<\/div>\s*<div class="acts">)/, chip + '$1');
+};
+
+document.head.insertAdjacentHTML('beforeend', `<style>
+.fcbtns.srs4{grid-template-columns:repeat(4,1fr);gap:8px}
+.fcbtns.srs4 .btn{display:flex;flex-direction:column;align-items:center;gap:2px;padding:10px 4px;line-height:1.15}
+.fcbtns.srs4 small{font-size:11.5px;font-weight:500;opacity:.75}
+.srs1{background:#fdecec;border-color:#f6c9c9;color:#b42318}.srs2{background:#fff4e5;border-color:#fbdcb0;color:#9a5b00}
+.srs3{background:#e9f8ef;border-color:#bfe8cd;color:#167a3e}.srs4b{background:#e8f1fe;border-color:#c3d9fb;color:#1d4ed8}
+.srskeys{text-align:center;margin-top:8px}
+@media (max-width:600px){.srskeys{display:none}}
+.reschip.syn{background:#eef4ff;border-color:#cfdcfb;font-weight:600}
+</style>`);
 </script>
 </body>
 </html>
