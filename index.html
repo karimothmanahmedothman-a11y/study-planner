@@ -1312,6 +1312,176 @@ document.head.insertAdjacentHTML('beforeend', `<style>
   });
   document.head.insertAdjacentHTML('beforeend', '<style>@media (hover:hover) and (pointer:fine){.fcbtns::after{content:"Keyboard: Space = I knew it · A = Again";grid-column:1/-1;text-align:center;font-size:12px;color:var(--muted)}.fc-hint::after{content:" · or press Space"}}</style>');
 })();
+
+/* =====================================================================
+   v21: deck contents (sections), study one section, and students' own cards
+   ===================================================================== */
+const MYC_KEY = () => 'sp:my:' + (AUTH.s || 'admin');
+function myLoad(){
+  if (myLoad.v) return myLoad.v;
+  let loc = null, srv = null;
+  try { loc = store.get(MYC_KEY()); } catch (e) {}
+  try { srv = S.data && S.data.myCards ? JSON.parse(S.data.myCards) : null; } catch (e) {}
+  if (Array.isArray(srv)) srv = {u: 0, c: srv};
+  if (Array.isArray(loc)) loc = {u: 0, c: loc};
+  let v = (loc && srv) ? ((loc.u || 0) >= (srv.u || 0) ? loc : srv) : (loc || srv || {u: 0, c: []});
+  if (!Array.isArray(v.c)) v = {u: 0, c: []};
+  if (S.data) myLoad.v = v;
+  return v;
+}
+let _myTimer = null;
+function mySave(v){
+  v.u = Date.now(); myLoad.v = v; store.set(MYC_KEY(), v);
+  if (typeof isDemoMode === 'function' && isDemoMode()) return;
+  clearTimeout(_myTimer);
+  _myTimer = setTimeout(() => { call('myCards', {cards: JSON.stringify(v)}).then(() => {}).catch(() => {}); }, 1500);
+}
+function myCardsOf(sys){ return myLoad().c.filter(c => c.d === sys); }
+
+const _deckCardsV21 = deckCards;
+deckCards = function (sys){
+  const raw = decksFor()[sys] || [];
+  const out = _deckCardsV21(sys).map((c, i) => { const r = raw[i]; if (r && !Array.isArray(r) && r.s) c.sec = r.s; return c; });
+  myCardsOf(sys).forEach(m => out.push({id: hash('my|' + m.id), front: m.f, back: m.a + (m.x ? '\n' + m.x : ''), ans: m.a, expl: m.x || '', imgs: [],
+    src: 'deck', tag: sys + ' deck', kind: 'anki', sys, sec: m.s || '', mine: true, myId: m.id}));
+  return out;
+};
+function deckSections(sys){
+  const seen = [];
+  (decksFor()[sys] || []).forEach(c => { if (c && !Array.isArray(c) && c.s && !seen.includes(c.s)) seen.push(c.s); });
+  return seen;
+}
+
+/* opening a deck shows its contents; a section (or "all") starts the cards */
+const _startDeckV21 = startDeck;
+startDeck = function (sys){
+  _startDeckV21(sys);
+  if (S.deckView === 'contents') { S.fcQueue = []; return; }
+  if (S.deckSec) {
+    const fs = flashState(), t = today();
+    const cs = deckCards(sys).filter(c => S.deckSec === '__mine' ? c.mine : c.sec === S.deckSec);
+    const due = cs.filter(c => !fs[c.id] || fs[c.id].due <= t);
+    S.fcQueue = (due.length ? due : cs).map(c => c.id);
+  }
+};
+function secStats(cs, fs, t){
+  const m = cs.filter(c => fs[c.id] && fs[c.id].box >= 4).length, due = cs.filter(c => !fs[c.id] || fs[c.id].due <= t).length, seen = cs.filter(c => fs[c.id]).length;
+  return {n: cs.length, m, due, seen, pct: cs.length ? Math.round(m / cs.length * 100) : 0};
+}
+function deckContentsHtml(sys){
+  const cs = deckCards(sys), fs = flashState(), t = today(), secs = deckSections(sys), mine = cs.filter(c => c.mine);
+  const all = secStats(cs, fs, t);
+  const row = (act, sec, label, st, extra) => `<button class="dksec" data-act="${act}" ${sec != null ? `data-sec="${esc(sec)}"` : ''}>
+      <span class="dkname">${label}</span>
+      <span class="dkmeta small muted">${st.n} cards${st.seen ? ' · ' + st.m + ' mastered' : ''}${st.due && st.seen ? ' · ' + st.due + ' due' : ''}${extra || ''}</span>
+      <i class="pbar"><i style="width:${st.pct}%"></i></i></button>`;
+  const secRows = secs.map((s, i) => row('dkSec', s, `<span class="dknum">${i + 1}</span>${esc(s)}`, secStats(cs.filter(c => c.sec === s), fs, t))).join('');
+  const myList = mine.length ? `<details class="dkmine"><summary class="small">✏️ Manage your ${mine.length} card${mine.length > 1 ? 's' : ''}</summary>${mine.map(c => `<div class="dkmrow"><span class="grow">${esc(c.front)}${c.sec ? ` <span class="small muted">· ${esc(c.sec)}</span>` : ''}</span><button class="iconbtn" data-act="dkDel" data-my="${esc(c.myId)}" title="Delete this card">🗑️</button></div>`).join('')}</details>` : '';
+  return `<div class="card dkcontents">
+    <div class="row" style="justify-content:space-between;margin:-4px 0 8px"><button class="linkbtn" data-act="deckBack">‹ All decks</button><span class="small muted">${all.n} cards${all.seen ? ' · ' + all.m + ' mastered' : ''}</span></div>
+    <h3 style="margin:0 0 4px">${SYS_EMO[sys] || '📘'} ${esc(sys)} deck</h3>
+    <p class="small muted" style="margin:0 0 12px">${secs.length ? 'Pick one section to study, or study the whole deck.' : 'Study the whole deck, or add your own cards to it.'}</p>
+    <div class="row" style="gap:8px;margin-bottom:12px;flex-wrap:wrap"><button class="btn primary" data-act="dkAll">▶ Study ${secs.length ? 'all sections' : 'the deck'} (${all.due && all.seen ? all.due + ' due' : all.n + ' cards'})</button><button class="btn" data-act="dkAdd">+ Add a card</button></div>
+    ${secs.length ? `<div class="dkh small">Contents · ${secs.length} sections</div><div class="dklist">${secRows}</div>` : ''}
+    ${mine.length ? `<div class="dkh small">Your cards</div><div class="dklist">${row('dkSec', '__mine', '✏️ My cards', secStats(mine, fs, t))}</div>${myList}` : ''}
+  </div>`;
+}
+const _deckGridV21 = deckGridHtml;
+deckGridHtml = function (){
+  if (S.deckOpen && (decksFor()[S.deckOpen] || myCardsOf(S.deckOpen).length)) return deckContentsHtml(S.deckOpen);
+  return _deckGridV21();
+};
+
+/* while studying: back to contents, show the section, add a card */
+const _flashHtmlV21 = flashHtml;
+flashHtml = function (d){
+  let h = _flashHtmlV21(d);
+  if ((S.fcFilt || 'all') !== 'deck' || !S.deckOpen || !(S.fcQueue || []).length) return h;
+  const label = S.deckSec === '__mine' ? '✏️ My cards' : S.deckSec ? esc(S.deckSec) : 'All sections';
+  return h.replace(/<button class="linkbtn" data-act="deckBack">‹ All decks<\/button><b>([^<]*)<\/b>/,
+    `<button class="linkbtn" data-act="dkContents">‹ Contents</button><span class="dkstudy"><b>$1</b><span class="small muted">${label}</span></span><button class="btn sm" data-act="dkAdd">+ Add card</button>`);
+};
+const _ankiCardV21 = ankiCardHtml;
+ankiCardHtml = function (c){
+  let h = _ankiCardV21(c);
+  const tag = c.mine ? `✏️ Your card · ${esc(c.sys)}${c.sec ? ' · ' + esc(c.sec) : ''}` : `${SYS_EMO[c.sys] || '🃏'} ${esc(c.sys)}${c.sec ? ' · ' + esc(c.sec) : ' deck'}`;
+  h = h.replace(/<span class="aktag">[^<]*<\/span>/, `<span class="aktag">${tag}</span>`);
+  if (c.mine) h = h.replace('<div class="akc">', `<div class="akc"><button class="iconbtn akdel" data-act="dkDel" data-my="${esc(c.myId)}" title="Delete this card">🗑️</button>`);
+  return h;
+};
+
+function dkModal(){
+  const decks = Object.keys(decksFor()), cur = S.deckOpen || decks[0] || '';
+  const secOpts = sys => `<option value="">${deckSections(sys).length ? 'No section (My cards)' : 'My cards'}</option>` + deckSections(sys).map(s => `<option ${S.deckSec === s ? 'selected' : ''}>${esc(s)}</option>`).join('');
+  const el = document.createElement('div'); el.className = 'dkmodal'; el.id = 'dkModal';
+  el.innerHTML = `<form class="dkbox" onsubmit="return false">
+    <h3 style="margin:0 0 10px">+ Add your own card</h3>
+    <label class="f">Deck<select name="d">${decks.map(n => `<option ${n === cur ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
+    <label class="f">Section<select name="s">${secOpts(cur)}</select></label>
+    <label class="f">Front (question or prompt)<textarea name="f" rows="3" required placeholder="e.g. Drug of choice for absence seizures?"></textarea></label>
+    <label class="f">Answer<input name="a" required placeholder="e.g. Ethosuximide"></label>
+    <label class="f">Notes (optional, one point per line)<textarea name="x" rows="3" placeholder="Why it matters, side effects, a way to remember it"></textarea></label>
+    <div class="row" style="gap:8px;justify-content:flex-end;margin-top:12px"><button type="button" class="btn" data-act="dkCancel">Cancel</button><button type="button" class="btn primary" data-act="dkSave">Save card</button></div>
+  </form>`;
+  document.body.appendChild(el);
+  el.querySelector('[name="d"]').addEventListener('change', e => { el.querySelector('[name="s"]').innerHTML = secOpts(e.target.value); });
+  el.addEventListener('keydown', e => e.stopPropagation());
+  setTimeout(() => el.querySelector('[name="f"]').focus(), 30);
+}
+
+window.addEventListener('click', e => {
+  const a = e.target.closest('[data-act]'); if (!a) return;
+  const act = a.dataset.act;
+  if (act === 'openDeck') { S.deckView = 'contents'; S.deckSec = null; return; }   // the deck handler then renders the contents
+  if (act === 'deckBack' || (act === 'fcFilt' && a.dataset.f === 'deck')) { S.deckView = null; S.deckSec = null; return; }
+  if (!/^dk(Sec|All|Contents|Add|Del|Save|Cancel)$/.test(act)) return;
+  e.preventDefault(); e.stopPropagation();
+  if (act === 'dkSec' || act === 'dkAll') {
+    S.deckView = 'study'; S.deckSec = act === 'dkSec' ? a.dataset.sec : null; S.fcFlip = false;
+    startDeck(S.deckOpen); renderStudent(); window.scrollTo(0, 0); return;
+  }
+  if (act === 'dkContents') { S.deckView = 'contents'; S.fcQueue = []; S.fcFlip = false; renderStudent(); window.scrollTo(0, 0); return; }
+  if (act === 'dkAdd') { if (!$('#dkModal')) dkModal(); return; }
+  if (act === 'dkCancel') { const m = $('#dkModal'); if (m) m.remove(); return; }
+  if (act === 'dkSave') {
+    const f = $('#dkModal form'), fd = new FormData(f), card = {id: Math.random().toString(16).slice(2, 10) + Date.now().toString(16).slice(-4),
+      d: fd.get('d'), s: fd.get('s') || '', f: String(fd.get('f') || '').trim(), a: String(fd.get('a') || '').trim(), x: String(fd.get('x') || '').trim().split('\n').filter(Boolean).map(l => /^[•·]/.test(l) ? l : '• ' + l).join('\n')};
+    if (!card.f || !card.a) { toast('Write the front and the answer'); return; }
+    const v = myLoad(); v.c.push(card); mySave(v);
+    const st = deckStarted(); if (!st.includes(card.d)) { st.push(card.d); store.set('sp:deck:' + (AUTH.s || 'admin'), st); }
+    $('#dkModal').remove(); toast('Card added to ' + card.d + (card.s ? ' · ' + card.s : ''));
+    if (S.deckView === 'study' && S.deckOpen === card.d) { const id = hash('my|' + card.id); const q = S.fcQueue || []; if (!q.includes(id)) q.splice(Math.min(1, q.length), 0, id); }
+    else if (S.deckOpen !== card.d) { S.deckOpen = card.d; S.deckView = 'contents'; S.fcQueue = []; S.tab = 'cards'; S.fcFilt = 'deck'; }
+    renderStudent(); return;
+  }
+  if (act === 'dkDel') {
+    if (!a.dataset.armed) { a.dataset.armed = '1'; a.textContent = 'Delete?'; a.classList.add('armed'); setTimeout(() => { if (a.isConnected) { delete a.dataset.armed; a.textContent = '🗑️'; a.classList.remove('armed'); } }, 3000); return; }
+    const v = myLoad(); v.c = v.c.filter(c => c.id !== a.dataset.my); mySave(v);
+    S.fcQueue = (S.fcQueue || []).filter(id => id !== hash('my|' + a.dataset.my)); S.fcFlip = false;
+    toast('Card deleted'); renderStudent(); return;
+  }
+}, true);
+
+document.head.insertAdjacentHTML('beforeend', `<style>
+.dkh{font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:14px 0 6px}
+.dklist{display:grid;gap:8px}
+.dksec{display:grid;grid-template-columns:1fr auto;gap:4px 12px;align-items:center;text-align:left;background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;cursor:pointer;font:inherit;color:inherit}
+.dksec:hover{border-color:var(--accent,#2563eb);box-shadow:0 2px 10px rgba(0,0,0,.06)}
+.dksec .dkname{font-weight:600}
+.dksec .pbar{grid-column:1/-1;display:block;height:5px;border-radius:5px;background:#eef1f5;overflow:hidden}
+.dksec .pbar i{display:block;height:100%;background:var(--ok,#16a34a)}
+.dknum{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#eef1f5;font-size:12px;margin-right:8px;color:var(--muted)}
+.dkstudy{display:flex;flex-direction:column;align-items:center;line-height:1.2}
+.dkmine{margin-top:10px}.dkmine summary{cursor:pointer;color:var(--muted)}
+.dkmrow{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
+.akc{position:relative}.akdel{position:absolute;top:8px;right:8px;z-index:2}
+.iconbtn.armed{color:var(--bad,#dc2626);font-weight:700;font-size:12px}
+.dkmodal{position:fixed;inset:0;background:rgba(15,23,42,.45);display:grid;place-items:center;z-index:9999;padding:16px}
+.dkbox{background:#fff;border-radius:18px;padding:20px;width:min(520px,100%);max-height:90vh;overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.25);display:grid;gap:8px}
+.dkbox .f{display:grid;gap:4px;font-size:13px;font-weight:600}
+.dkbox textarea,.dkbox input,.dkbox select{font:inherit;font-weight:400;padding:8px 10px;border:1px solid var(--line);border-radius:10px;width:100%;box-sizing:border-box}
+@media (max-width:600px){.dksec{grid-template-columns:1fr}.dksec .dkmeta{grid-row:2}}
+</style>`);
 </script>
 </body>
 </html>
