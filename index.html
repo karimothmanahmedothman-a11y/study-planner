@@ -1482,6 +1482,89 @@ document.head.insertAdjacentHTML('beforeend', `<style>
 .dkbox textarea,.dkbox input,.dkbox select{font:inherit;font-weight:400;padding:8px 10px;border:1px solid var(--line);border-radius:10px;width:100%;box-sizing:border-box}
 @media (max-width:600px){.dksec{grid-template-columns:1fr}.dksec .dkmeta{grid-row:2}}
 </style>`);
+
+/* =====================================================================
+   v22: flashcards made from each session; the student adds only their mistakes, or all of them
+   Notes summary block:  6) FLASHCARDS  then lines  "✗ front :: back" (student's mistake) or "• front :: back"
+   ===================================================================== */
+function sessCardsOf(note){
+  const lines = String(note.summary || '').split(/\r?\n/); let on = false; const out = [];
+  lines.forEach(l => {
+    const t = l.trim(); if (!t) return;
+    if (/^\d*\)?\s*FLASH\s*CARDS?\b/i.test(t)) { on = true; return; }
+    if (!on) return;
+    if (/^\d+\)\s+[A-Z]/.test(t) || /^[A-Z][A-Z /&-]{4,}$/.test(t)) { on = false; return; }
+    const m = t.match(/^([✗✘xX×]|[•·*–-])\s*(.+?)\s*::\s*(.+)$/); if (!m) return;
+    out.push({mis: /^[✗✘xX×]$/.test(m[1]), f: m[2], a: m[3], id: hash('sess|' + note.id + '|' + m[2])});
+  });
+  return out;
+}
+function noteWithoutCards(s){
+  const out = []; let on = false;
+  String(s || '').split(/\r?\n/).forEach(l => {
+    const t = l.trim();
+    if (/^\d*\)?\s*FLASH\s*CARDS?\b/i.test(t)) { on = true; return; }
+    if (on && (/^\d+\)\s+[A-Z]/.test(t) || /^[A-Z][A-Z /&-]{4,}$/.test(t))) on = false;
+    if (!on) out.push(l);
+  });
+  return out.join('\n');
+}
+function sessChoice(noteId){ const v = myLoad(); return (v.n || {})[noteId] || ''; }
+function sessSetChoice(noteId, ch){ const v = myLoad(); v.n = v.n || {}; if (ch) v.n[noteId] = ch; else delete v.n[noteId]; mySave(v); }
+
+/* cards: notes that carry a FLASHCARDS block only give the cards the student chose to add */
+const _buildCardsV22 = buildCards;
+buildCards = function (d){
+  const withCards = (d.notes || []).filter(n => sessCardsOf(n).length);
+  if (!withCards.length) return _buildCardsV22(d);
+  const ids = new Set(withCards.map(n => n.id));
+  const out = _buildCardsV22(Object.assign({}, d, {notes: (d.notes || []).filter(n => !ids.has(n.id))}));
+  withCards.forEach(n => {
+    const ch = S.mode === 'admin' ? 'all' : sessChoice(n.id); if (!ch) return;
+    sessCardsOf(n).forEach(c => { if (ch === 'all' || c.mis) out.push({id: c.id, front: c.f, back: c.a, src: c.mis ? 'mistake' : 'notes', tag: n.title + ' · ' + fmtShort(n.date)}); });
+  });
+  return out;
+};
+/* the notes page: hide the raw card lines, show the two buttons */
+const _parseNoteV22 = parseNote;
+parseNote = function (s){ return _parseNoteV22(noteWithoutCards(s)); };
+function sessBarHtml(n){
+  const cs = sessCardsOf(n); if (!cs.length) return '';
+  const mis = cs.filter(c => c.mis).length, ch = sessChoice(n.id);
+  if (S.mode === 'admin') return `<div class="sessfc"><span>🃏 <b>${cs.length} flashcards</b> from this session · ${mis} from the student's mistakes</span></div>`;
+  const added = ch === 'all' ? cs.length : ch === 'mis' ? mis : 0;
+  return `<div class="sessfc"><span>🃏 <b>${cs.length} flashcards</b> from this session${mis ? ` · <b>${mis}</b> from your mistakes` : ''}${added ? ` · <span class="pill ok">${added} added</span>` : ''}</span>
+    <span class="row" style="gap:6px;flex-wrap:wrap">
+      ${mis ? `<button class="btn sm ${ch === 'mis' ? 'primary' : ''}" data-act="sessAdd" data-ch="mis" data-note="${esc(n.id)}">❌ Add my mistakes (${mis})</button>` : ''}
+      <button class="btn sm ${ch === 'all' ? 'primary' : ''}" data-act="sessAdd" data-ch="all" data-note="${esc(n.id)}">➕ Add all cards (${cs.length})</button>
+      ${ch ? `<button class="linkbtn small" data-act="sessAdd" data-ch="" data-note="${esc(n.id)}">Remove</button>` : ''}
+    </span></div>`;
+}
+const _notesListV22 = notesListHtml;
+notesListHtml = function (notes, opt){
+  let h = _notesListV22(notes, opt);
+  const sorted = [...(notes || [])].sort((e, t) => e.date < t.date ? 1 : e.date > t.date ? -1 : e.createdAt < t.createdAt ? 1 : -1);
+  const key = '<div class="nbody">'; let at = 0;
+  sorted.forEach(n => {
+    at = h.indexOf(key, at); if (at < 0) return;
+    const bar = sessBarHtml(n); at += key.length;
+    if (bar) { h = h.slice(0, at) + bar + h.slice(at); at += bar.length; }
+  });
+  return h;
+};
+window.addEventListener('click', e => {
+  const a = e.target.closest('[data-act="sessAdd"]'); if (!a) return;
+  e.preventDefault(); e.stopPropagation();
+  const n = (S.data.notes || []).find(x => x.id === a.dataset.note); if (!n) return;
+  const ch = a.dataset.ch; sessSetChoice(n.id, ch);
+  const cs = sessCardsOf(n), k = ch === 'all' ? cs.length : ch === 'mis' ? cs.filter(c => c.mis).length : 0;
+  S.fcQueue = null; S.fcFiltWas = null;
+  toast(ch ? k + ' cards added to your flashcards' : 'Session cards removed');
+  renderStudent();
+}, true);
+document.head.insertAdjacentHTML('beforeend', `<style>
+.sessfc{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:#f5f8ff;border:1px solid #dfe7fb;border-radius:14px;padding:10px 12px;margin:0 0 12px;font-size:14px}
+</style>`);
 </script>
 </body>
 </html>
