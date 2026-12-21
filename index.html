@@ -1685,6 +1685,138 @@ document.head.insertAdjacentHTML('beforeend', `<style>
 @media (max-width:600px){.srskeys{display:none}}
 .reschip.syn{background:#eef4ff;border-color:#cfdcfb;font-weight:600}
 </style>`);
+
+/* =====================================================================
+   v24: Sources & tests tracker (questions left per source, assessments done + scores)
+   ===================================================================== */
+const TRK_KEY = () => 'sp:trk:' + (AUTH.s || ('admin:' + (S.admin && S.admin.sid || '')));
+function trkLoad(){
+  const sid = S.data && S.data.student && S.data.student.id;
+  if (trkLoad.v && trkLoad.sid === sid) return trkLoad.v;
+  let loc = null, srv = null;
+  try { loc = store.get(TRK_KEY()); } catch (e) {}
+  try { srv = S.data && S.data.tracker ? JSON.parse(S.data.tracker) : null; } catch (e) {}
+  let v = (loc && srv) ? ((loc.u || 0) >= (srv.u || 0) ? loc : srv) : (srv || loc || null);
+  if (!v || typeof v !== 'object') v = {u: 0, src: [], tests: []};
+  v.src = Array.isArray(v.src) ? v.src : []; v.tests = Array.isArray(v.tests) ? v.tests : [];
+  trkLoad.v = v; trkLoad.sid = sid;
+  return v;
+}
+let _trkTimer = null;
+function trkSave(v){
+  v.u = Date.now(); trkLoad.v = v;
+  try { store.set(TRK_KEY(), v); } catch (e) {}
+  if (S.data) S.data.tracker = JSON.stringify(v);
+  if (typeof isDemoMode === 'function' && isDemoMode()) return;
+  clearTimeout(_trkTimer);
+  const payload = {json: JSON.stringify(v)};
+  if (S.mode === 'admin') payload.studentId = S.admin.sid;
+  _trkTimer = setTimeout(() => { call('trackerSave', payload).then(() => {}).catch(() => {}); }, 900);
+}
+const trkId = () => 't' + Math.random().toString(36).slice(2, 9);
+const trkNum = x => { const n = Number(String(x == null ? '' : x).replace(/[^\d.]/g, '')); return isFinite(n) ? Math.round(n) : 0; };
+
+function trackerHtml(){
+  const v = trkLoad(), admin = S.mode === 'admin';
+  if (!admin && !v.src.length && !v.tests.length) return '';
+  const qLeft = v.src.reduce((a, s) => a + trkNum(s.left), 0), qTot = v.src.reduce((a, s) => a + Math.max(trkNum(s.total), trkNum(s.left)), 0);
+  const qDone = qTot - qLeft, qPct = qTot ? Math.round(qDone / qTot * 100) : 0;
+  const tDone = v.tests.filter(t => t.done).length, tLeft = v.tests.length - tDone;
+  const scored = v.tests.filter(t => t.done && String(t.score || '').trim());
+  const last = scored.length ? scored[scored.length - 1] : null;
+  const srcRows = v.src.map(s => {
+    const tot = Math.max(trkNum(s.total), trkNum(s.left)), left = trkNum(s.left), pct = tot ? Math.round((tot - left) / tot * 100) : 0;
+    return `<div class="trow${left === 0 && tot ? ' tdone' : ''}" data-tid="${esc(s.id)}">
+      <div class="tname grow"><b>${esc(s.n)}</b><i class="pbar"><i style="width:${pct}%"></i></i></div>
+      <label class="tnum"><input type="number" min="0" inputmode="numeric" value="${left}" data-trk="left"><span class="small muted">left${tot ? ' / ' + tot : ''}</span></label>
+      ${left > 0 ? `<button class="iconbtn" data-act="trkZero" title="Mark this source finished">✓</button>` : '<span class="pill ok">done</span>'}
+      <button class="iconbtn tdel" data-act="trkDel" data-k="src" title="Remove">✕</button>
+    </div>`; }).join('');
+  const testRows = v.tests.map(t => `<div class="trow${t.done ? ' tdone' : ''}" data-tid="${esc(t.id)}">
+      <label class="tchk"><input type="checkbox" ${t.done ? 'checked' : ''} data-trk="done"><b>${esc(t.n)}</b></label>
+      <span class="small muted grow">${t.date ? esc(fmtShort(t.date)) : ''}</span>
+      <label class="tnum tscore"><input type="text" value="${esc(t.score || '')}" placeholder="score" data-trk="score"></label>
+      <button class="iconbtn tdel" data-act="trkDel" data-k="tests" title="Remove">✕</button>
+    </div>`).join('');
+  return `<details class="card trk" ${S.trkClosed ? '' : 'open'}>
+    <summary class="trkhead"><h2>🎯 Sources &amp; tests</h2>
+      <span class="trksum"><span class="pill">${qLeft.toLocaleString()} Qs left</span><span class="pill ${tLeft ? '' : 'ok'}">${tDone}/${v.tests.length} tests done</span>${last ? `<span class="pill">last: ${esc(last.n)} ${esc(last.score)}</span>` : ''}</span></summary>
+    ${qTot ? `<div class="trkbar"><i style="width:${qPct}%"></i></div><div class="small muted" style="margin:4px 0 10px">${qDone.toLocaleString()} of ${qTot.toLocaleString()} questions done (${qPct}%)</div>` : ''}
+    <div class="trkcols">
+      <div><div class="trkh small">Question sources <span class="muted">· type how many are left</span></div>${srcRows || '<div class="empty small">No sources yet.</div>'}
+        <button class="linkbtn small" data-act="trkAdd" data-k="src">+ Add source</button></div>
+      <div><div class="trkh small">Tests <span class="muted">· tick when done, write the score</span></div>${testRows || '<div class="empty small">No tests yet.</div>'}
+        <button class="linkbtn small" data-act="trkAdd" data-k="tests">+ Add test</button></div>
+    </div>
+  </details>`;
+}
+function trkMount(){
+  const pane = document.getElementById('pane'); if (!pane) return;
+  const old = document.querySelector('.card.trk'); if (old) old.remove();
+  const ok = S.mode === 'admin' ? S.admin.stab === 'plan' : S.tab === 'home';
+  if (!ok) return;
+  const h = trackerHtml(); if (h) pane.insertAdjacentHTML('afterbegin', h);
+}
+function trkRefresh(){ const el = document.querySelector('.card.trk'); if (!el) return trkMount(); const open = el.open; el.outerHTML = trackerHtml(); const n = document.querySelector('.card.trk'); if (n) n.open = open; }
+
+const _renderStudentV24 = renderStudent;
+renderStudent = function (){ const r = _renderStudentV24.apply(this, arguments); try { trkMount(); } catch (e) {} return r; };
+const _renderAdminStudentV24 = renderAdminStudent;
+renderAdminStudent = function (){ const r = _renderAdminStudentV24.apply(this, arguments); try { trkMount(); } catch (e) {} return r; };
+
+document.addEventListener('change', e => {
+  const inp = e.target.closest('[data-trk]'); if (!inp || !inp.closest('.card.trk')) return;
+  const row = inp.closest('[data-tid]'), id = row && row.dataset.tid, v = trkLoad(), f = inp.dataset.trk;
+  const s = v.src.find(x => x.id === id), t = v.tests.find(x => x.id === id);
+  if (s && f === 'left') { s.left = Math.max(0, trkNum(inp.value)); if (!trkNum(s.total) || s.left > trkNum(s.total)) s.total = Math.max(trkNum(s.total), s.left); }
+  if (t && f === 'done') { t.done = inp.checked; if (t.done && !t.doneAt) t.doneAt = today(); }
+  if (t && f === 'score') { t.score = String(inp.value || '').trim().slice(0, 20); if (t.score) { t.done = true; t.doneAt = t.doneAt || today(); } }
+  trkSave(v); trkRefresh(); toast('Saved');
+}, true);
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.closest && e.target.closest('.card.trk [data-trk]')) { e.preventDefault(); e.target.blur(); } }, true);
+document.addEventListener('toggle', e => { if (e.target.classList && e.target.classList.contains('trk')) S.trkClosed = !e.target.open; }, true);
+window.addEventListener('click', e => {
+  const a = e.target.closest('.card.trk [data-act]'); if (!a) return;
+  const act = a.dataset.act; if (!/^trk/.test(act)) return;
+  e.preventDefault(); e.stopPropagation();
+  const v = trkLoad(), row = a.closest('[data-tid]'), id = row && row.dataset.tid;
+  if (act === 'trkZero') { const s = v.src.find(x => x.id === id); if (s) { s.total = Math.max(trkNum(s.total), trkNum(s.left)); s.left = 0; } }
+  if (act === 'trkDel') { const k = a.dataset.k, it = v[k].find(x => x.id === id); if (!it || !confirm('Remove "' + it.n + '"?')) return; v[k] = v[k].filter(x => x.id !== id); }
+  if (act === 'trkAdd') {
+    const k = a.dataset.k;
+    const n = prompt(k === 'src' ? 'Source name (e.g. CMS forms, Incorrects):' : 'Test name (e.g. NBME 13):'); if (!n || !n.trim()) return;
+    if (k === 'src') { const left = trkNum(prompt('How many questions are left?', '0')); v.src.push({id: trkId(), n: n.trim(), total: left, left}); }
+    else { const d = prompt('Planned date (yyyy-mm-dd), or leave empty:', ''); v.tests.push({id: trkId(), n: n.trim(), date: /^\d{4}-\d{2}-\d{2}$/.test(String(d || '').trim()) ? String(d).trim() : '', done: false, score: ''}); }
+  }
+  trkSave(v); trkRefresh();
+}, true);
+
+document.head.insertAdjacentHTML('beforeend', `<style>
+.card.trk{margin-bottom:14px}
+.trkhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;cursor:pointer;list-style:none}
+.trkhead::-webkit-details-marker{display:none}
+.trkhead h2{margin:0;font-size:17px}
+.trksum{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
+.trkbar{height:8px;border-radius:6px;background:rgba(127,127,127,.15);overflow:hidden;margin-top:12px}
+.trkbar i{display:block;height:100%;background:var(--ok,#16a34a);border-radius:6px}
+.trkcols{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+@media (max-width:760px){.trkcols{grid-template-columns:1fr}}
+.trkh{font-weight:600;margin:4px 0 6px}
+.trk .trow{display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid rgba(127,127,127,.15)}
+.trk .trow.tdone b{opacity:.6}
+.trk .tname{display:flex;flex-direction:column;gap:4px;min-width:0}
+.trk .tname .pbar{display:block;height:5px;border-radius:4px;background:rgba(127,127,127,.15);overflow:hidden}
+.trk .tname .pbar i{display:block;height:100%;background:var(--accent,#2563eb)}
+.trk .tnum{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.trk .tnum input{width:70px;padding:5px 6px;border:1px solid rgba(127,127,127,.3);border-radius:8px;font:inherit;background:transparent;color:inherit;text-align:right}
+.trk .tscore input{width:78px;text-align:center}
+.trk .tchk{display:flex;align-items:center;gap:8px;cursor:pointer}
+.trk .tchk input{width:18px;height:18px}
+.trk .tdel{opacity:.35}.trk .tdel:hover{opacity:1}
+.trk .linkbtn{margin-top:6px}
+</style>`);
+if (S.data) { try { trkMount(); } catch (e) {} }
+
 </script>
 </body>
 </html>
