@@ -1817,6 +1817,97 @@ document.head.insertAdjacentHTML('beforeend', `<style>
 </style>`);
 if (S.data) { try { trkMount(); } catch (e) {} }
 
+/* =====================================================================
+   v25: ticking plan items updates Sources & tests by itself
+   ===================================================================== */
+trkLoad = function (){
+  const sid = S.data && S.data.student && S.data.student.id, raw = (S.data && S.data.tracker) || '';
+  if (trkLoad.v && trkLoad.sid === sid && trkLoad.raw === raw) return trkLoad.v;
+  const opts = [];
+  if (trkLoad.v && trkLoad.sid === sid) opts.push(trkLoad.v);
+  try { const l = store.get(TRK_KEY()); if (l) opts.push(l); } catch (e) {}
+  try { if (raw) opts.push(JSON.parse(raw)); } catch (e) {}
+  let v = opts.filter(x => x && typeof x === 'object').sort((a, b) => (b.u || 0) - (a.u || 0))[0] || {u: 0, src: [], tests: []};
+  v.src = Array.isArray(v.src) ? v.src : []; v.tests = Array.isArray(v.tests) ? v.tests : [];
+  trkLoad.v = v; trkLoad.sid = sid; trkLoad.raw = raw;
+  return v;
+};
+/* only sync against data that just came from the server, never an old cached copy */
+const _callV25 = call;
+call = async function (a, p){
+  const r = await _callV25(a, p);
+  if ((a === 'me' || a === 'student') && r && r.student) S._trkLive = r.student.id;
+  return r;
+};
+const TRK_BRAND = /^(amboss|uworld|synapse)$/, TRK_STOP = /^(the|and|for|from|with|your|non|left|qs|questions?|question|forms?|retired|high|yield|plan|qbank|step|unused|timed)$/;
+const trkWords = s => String(s || '').toLowerCase().split(/[^a-z]+/).filter(w => w.length > 2 && !TRK_STOP.test(w));
+const trkStem = w => w.slice(0, 6);
+function trkSourcesFor(text, src){
+  const full = String(text || '').toLowerCase(), head = full.split(':')[0], hw = trkWords(head).map(trkStem);
+  const spec = [], brand = [];
+  src.forEach(s => {
+    const w = trkWords(s.n), sp = w.filter(x => !TRK_BRAND.test(x)).map(trkStem), br = w.filter(x => TRK_BRAND.test(x)).map(trkStem);
+    const pos = Math.min(...sp.map(x => full.indexOf(x)).filter(i => i >= 0), 1e6);
+    if (sp.some(x => hw.includes(x))) spec.push([pos, s]);
+    else if (br.some(x => hw.includes(x))) brand.push([pos, s]);
+  });
+  const by = (a, b) => a[0] - b[0];
+  spec.sort(by); brand.sort(by);
+  return (spec.length && !head.includes('/') ? spec : spec.concat(brand)).map(x => x[1]);
+}
+function trkScoreFor(it, used){
+  const at = Date.parse(it.doneAt || '') || Date.now();
+  return ((S.data && S.data.scores) || []).filter(s => s && s.id && !used.has(s.id) && (s.notes === it.text || s.label === it.text) && Math.abs((Date.parse(s.createdAt || '') || 0) - at) < 432e5)
+    .sort((a, b) => Math.abs(Date.parse(a.createdAt) - at) - Math.abs(Date.parse(b.createdAt) - at))[0] || null;
+}
+function trkWant(it, c, used){
+  if (!it.done) return {n: qDoneOf(it), k: ''};
+  let s = c && c.k ? S.data.scores.find(x => x.id === c.k) : null;
+  if (!s) s = trkScoreFor(it, used);
+  if (s) used.add(s.id);
+  return {n: (s && trkNum(s.questions)) || qDoneOf(it), k: s ? s.id : '', from: s ? String(s.source || '') : ''};
+}
+function trkSync(){
+  const d = S.data; if (!d || !d.student || S._trkLive !== d.student.id || !Array.isArray(d.plan)) return;
+  const v = trkLoad(); if (!v.src.length && !v.tests.length) return;
+  let ch = false; const cr = v.cr = v.cr || {}, used = new Set(Object.values(cr).map(c => c.k).filter(Boolean));
+  d.plan.forEach(it => {
+    if (it.type !== 'Qbank') return;
+    const c = cr[it.id], w = trkWant(it, c, used);
+    if (c ? (c.q === w.n && (c.k || '') === w.k) : !w.n) return;
+    if (c && c.b && w.n) return;
+    if (c) (c.p || []).forEach(([id, n]) => { const s = v.src.find(x => x.id === id); if (s) s.left = trkNum(s.left) + n; });
+    if (!w.n) { delete cr[it.id]; ch = true; return; }
+    let list = trkSourcesFor(it.text, v.src), n = w.n; const p = [];
+    if (!list.length) { if (c) { delete cr[it.id]; ch = true; } return; }
+    if (/amboss/i.test(w.from)) list = list.filter(s => /amboss/i.test(s.n)).concat(list.filter(s => !/amboss/i.test(s.n)));
+    list.forEach(s => { const t = Math.min(n, trkNum(s.left)); if (t > 0) { s.total = Math.max(trkNum(s.total), trkNum(s.left)); s.left = trkNum(s.left) - t; p.push([s.id, t]); n -= t; } });
+    cr[it.id] = {q: w.n, k: w.k, p}; ch = true;
+  });
+  v.tests.forEach(t => {
+    const tw = s => String(s || '').toLowerCase().split('(')[0].match(/[a-z]+|\d+/g) || [], nm = tw(t.n); if (!nm.length) return;
+    const it = d.plan.find(x => x.type === 'Exam' && nm.every(w => tw(x.text).includes(w)));
+    if (!it) return;
+    if (it.done && t.auto !== it.id) { t.auto = it.id; if (!t.done) { t.done = true; t.doneAt = String(it.doneAt || today()).slice(0, 10); } ch = true; }
+    if (!it.done && t.auto === it.id) { t.auto = ''; if (!t.score) t.done = false; ch = true; }
+    if (it.done && !t.score) { const s = trkScoreFor(it, new Set()); if (s && s.percent) { t.score = String(s.percent) + (trkNum(s.percent) <= 100 ? '%' : ''); ch = true; } }
+  });
+  if (ch) trkSave(v);
+}
+/* a source added later starts from the number typed: earlier ticks are not subtracted again */
+function trkBaseline(){
+  const v = trkLoad(), cr = v.cr = v.cr || {}, used = new Set(Object.values(cr).map(c => c.k).filter(Boolean));
+  ((S.data && S.data.plan) || []).forEach(it => { if (it.type !== 'Qbank' || cr[it.id]) return; const w = trkWant(it, null, used); if (w.n) cr[it.id] = {q: w.n, k: w.k, b: 1, p: []}; });
+}
+const _trkSaveV25 = trkSave;
+trkSave = function (v){
+  let old = []; try { old = JSON.parse(trkLoad.raw || '{}').src || []; } catch (e) {}
+  if (v.src.some(s => !old.some(o => o.id === s.id))) trkBaseline();
+  _trkSaveV25(v); trkLoad.raw = S.data.tracker;
+};
+const _trkMountV25 = trkMount;
+trkMount = function (){ try { trkSync(); } catch (e) { console.error('trkSync', e); } return _trkMountV25(); };
+if (S.data) { try { trkMount(); } catch (e) {} }
 </script>
 </body>
 </html>
