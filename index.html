@@ -1905,6 +1905,247 @@ trkSave = function (v){
 const _trkMountV25 = trkMount;
 trkMount = function (){ try { trkSync(); } catch (e) { console.error('trkSync', e); } return _trkMountV25(); };
 if (S.data) { try { trkMount(); } catch (e) {} }
+/* =====================================================================
+   v26: number box next to the tick, cleaner look, animations, finish pop-up + sounds
+   ===================================================================== */
+/* ---------- sounds (made in the browser, no files) ---------- */
+const SND = {
+  get on(){ return store.get('sp:snd') !== 0; }, set on(v){ store.set('sp:snd', v ? 1 : 0); }, ctx: null,
+  wake(){ try { this.ctx = this.ctx || new (window.AudioContext || window.webkitAudioContext)(); if (this.ctx.state === 'suspended') this.ctx.resume(); } catch (e) {} },
+  note(f, at, len, vol, type){
+    const c = this.ctx, t = c.currentTime + at, o = c.createOscillator(), g = c.createGain();
+    o.type = type || 'sine'; o.frequency.value = f; g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + len + 0.03);
+  },
+  play(k){
+    if (!this.on) return; this.wake(); if (!this.ctx) return;
+    try {
+      if (k === 'tick') { this.note(659.25, 0, .16, .11); this.note(987.77, .07, .26, .1); }
+      if (k === 'save') this.note(784, 0, .14, .07);
+      if (k === 'done') {
+        [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => { this.note(f, i * .11, .55, .12, 'triangle'); this.note(f * 2, i * .11, .3, .025); });
+        [523.25, 659.25, 783.99, 1046.5, 1318.51].forEach(f => this.note(f, .5, 1.5, .055));
+      }
+    } catch (e) {}
+  }
+};
+const CALM = () => window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ---------- the number the student typed is what gets counted ---------- */
+const _trkWantV26 = trkWant;
+trkWant = function (it, c, used){ const w = _trkWantV26(it, c, used); if (it.done && Number(it.doneQ) > 0) w.n = Math.round(Number(it.doneQ)); return w; };
+const qnShown = it => Number(it.doneQ) || (it.done ? ((((trkLoad.v || {}).cr || {})[it.id] || {}).q || qCount(it.text)) : 0);
+
+/* ---------- plan item ---------- */
+function itemSplit(t){
+  const cut = [' — ', ': '].map(d => { let i = t.indexOf(d); while (i >= 0 && i < 14) i = t.indexOf(d, i + 1); return [i, d]; }).filter(x => x[0] > 0 && x[0] <= 95)[0];
+  if (!cut) return [t, ''];
+  const b = t.slice(cut[0] + cut[1].length).trim();
+  return b.length < 6 ? [t, ''] : [t.slice(0, cut[0]), b];
+}
+const _itemHtmlV26 = itemHtml;
+itemHtml = function (x, opt, showDate){
+  let h = _itemHtmlV26(x, opt, showDate);
+  h = h.replace(/(<span class="txt">(?:<b[^>]*>[^<]*<\/b> · )*)([^<]*)<\/span>/, (m, a, t) => { const [b, d] = itemSplit(t); return a + b + '</span>' + (d ? `<span class="sub">${d}</span>` : ''); });
+  h = h.replace(/(<span class="syschip">)[^\s<]+\s/g, '$1');
+  const q = x.type === 'Qbank' ? qCount(x.text) : 0;
+  if (q) {
+    const v = qnShown(x);
+    const box = S.mode === 'admin' ? (v ? `<span class="qn ro" title="Questions done">${v}</span>` : '')
+      : `<label class="qn" title="How many questions did you do?"><input type="number" data-qn min="0" max="999" inputmode="numeric" value="${v || ''}" placeholder="${q}" aria-label="Questions done"><span>Qs</span></label>`;
+    h = h.replace(/(<input type="checkbox" data-act="tick"[^>]*>)/, '$1' + box);
+  }
+  return h;
+};
+
+/* typing a number: saves it, ticks the item when the target is reached, never swallows a click */
+let _ptr = false;
+window.addEventListener('pointerdown', () => { _ptr = true; SND.wake(); }, true);
+['pointerup', 'pointercancel'].forEach(n => window.addEventListener(n, () => { _ptr = false; }, true));
+const qnWait = f => setTimeout(() => _ptr ? qnWait(f) : setTimeout(f, 40), 60);
+async function qnSave(id){
+  const it = findItem(id); if (!it) return;
+  const r = await call('setProgress', {id, doneQ: Number(it.doneQ) || 0});
+  if (r && !!r.done !== !!it.done) await call('toggleItem', {id, done: !!it.done});
+}
+document.addEventListener('change', e => {
+  const inp = e.target.closest && e.target.closest('[data-qn]'); if (!inp) return;
+  e.stopPropagation();
+  const id = inp.closest('.item').dataset.id, it = findItem(id); if (!it) return;
+  const n = Math.max(0, Math.min(999, Math.round(Number(inp.value) || 0))), snap = finSnap();
+  it.doneQ = n || ''; const hit = !it.done && n >= qCount(it.text); if (hit) { it.done = true; it.doneAt = new Date().toISOString(); }
+  qnWait(() => {
+    S._just = id; rerender(); SND.play(hit ? 'tick' : 'save');
+    toast(n ? (it.done ? n + ' questions counted ✓' : n + ' of ' + qCount(it.text) + ' saved') : 'Cleared');
+    qnSave(id).catch(() => {});
+    if (hit) { askScore(id); finCheck(snap); }
+  });
+}, true);
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches && e.target.matches('[data-qn]')) { e.preventDefault(); e.target.blur(); } }, true);
+function askScore(id){
+  S._qsAsked = S._qsAsked || {}; if (S._qsAsked[id]) return; S._qsAsked[id] = 1;
+  setTimeout(() => { if (!document.querySelector('.modal')) try { quickLog('qScore', id); } catch (e) {} }, 500);
+}
+const _quickLogV26 = quickLog;
+quickLog = function (k, id){
+  const r = _quickLogV26(k, id), it = findItem(id), q = document.querySelector('#qsForm [name=questions]');
+  if (k === 'qScore' && it && Number(it.doneQ) > 0 && q) { q.value = it.doneQ; q.dispatchEvent(new Event('input', {bubbles: true})); }
+  return r;
+};
+const _onItemActionV26 = onItemAction;
+onItemAction = function (act, el){
+  if (act !== 'tick' || S.mode === 'admin') return _onItemActionV26(act, el);
+  const id = el.closest('.item').dataset.id, it = findItem(id), snap = finSnap(), had = Number(it.doneQ) > 0;
+  if (!el.checked && had) it.doneQ = '';
+  S._just = id; if (el.checked) SND.play('tick');
+  const p = _onItemActionV26(act, el);
+  if (!el.checked && had) p.then(() => qnSave(id)).catch(() => {});
+  if (it.done) finCheck(snap);
+  return p;
+};
+
+/* ---------- finish pop-up ---------- */
+const dayItems = d => ((S.data && S.data.plan) || []).filter(x => x.date === d && x.type !== 'Session');
+const dayDone = d => { const a = dayItems(d); return a.length > 0 && a.every(x => x.done); };
+function finSnap(){ const v = (S.data && trkLoad()) || {src: [], tests: []}; return {day: dayDone(today()), src: v.src.filter(s => trkNum(s.left) > 0).map(s => s.id), tests: v.tests.filter(t => !t.done).map(t => t.id)}; }
+function finCheck(b){
+  if (S.mode === 'admin') return;
+  const v = trkLoad(), key = 'sp:fin:' + AUTH.s, seen = store.get(key), t = today();
+  const won = v.src.filter(s => trkNum(s.left) === 0 && b.src.includes(s.id)).map(s => s.n).concat(v.tests.filter(x => x.done && b.tests.includes(x.id)).map(x => x.n));
+  const day = !b.day && dayDone(t) && seen !== t;
+  if (!day && !won.length) return;
+  let n = 0; const go = () => { if (document.querySelector('.modal') && n++ < 600) return setTimeout(go, 300); if (day) store.set(key, t); finShow(day, won); };
+  setTimeout(go, 1000);
+}
+function finStreak(){
+  const days = [...new Set(S.data.plan.filter(x => x.date <= today() && x.type !== 'Session').map(x => x.date))].sort().reverse();
+  let n = 0; for (const d of days) { if (!dayDone(d)) break; n++; } return n;
+}
+function finShow(day, won){
+  const st = S.data.student, t = today(), items = dayItems(t), qs = items.filter(x => x.type === 'Qbank').reduce((a, x) => a + (x.done ? qnShown(x) : 0), 0);
+  const left = st.examDate ? daysBetween(t, st.examDate) : null, streak = finStreak(), v = trkLoad();
+  const nextD = S.data.plan.filter(x => x.date > t).map(x => x.date).sort()[0], nx = nextD ? S.data.plan.filter(x => x.date === nextD) : [];
+  const nq = nx.filter(x => x.type === 'Qbank').reduce((a, x) => a + qCount(x.text), 0);
+  const stats = day ? [[items.length, items.length === 1 ? 'task' : 'tasks'], qs ? [qs, 'questions'] : null, streak > 1 ? [streak, 'day streak'] : null, left > 0 ? [left, left === 1 ? 'day left' : 'days left'] : null]
+    : [v.src.length ? [v.src.reduce((a, s) => a + trkNum(s.left), 0), 'questions left'] : null, v.tests.length ? [v.tests.filter(x => x.done).length + '/' + v.tests.length, 'tests done'] : null];
+  const el = document.createElement('div'); el.className = 'modal fin';
+  el.innerHTML = `<div class="card sheet finc" role="dialog" aria-label="Finished"><button class="iconbtn finsnd" data-snd title="Sound on or off">${SND.on ? '🔊' : '🔇'}</button>
+    <svg class="finring" viewBox="0 0 96 96" aria-hidden="true"><circle cx="48" cy="48" r="42"/><circle class="a" cx="48" cy="48" r="42"/><path d="M31 49.5l12 12 23-25"/></svg>
+    <h2>${day ? "Today's plan is done" : esc(won.join(' + ')) + ' done'}</h2>
+    <p class="muted">Well done, ${esc(String(st.name || '').split(' ')[0])}.${day && won.length ? ' You also finished ' + esc(won.join(' + ')) + '.' : ''}</p>
+    <div class="finst">${stats.filter(Boolean).map(([n, l]) => `<div><b data-n="${esc(n)}">${esc(n)}</b><span>${l}</span></div>`).join('')}</div>
+    ${day && nx.length ? `<div class="finnx">Next: <b>${esc(fmtShort(nextD))}</b> · ${nx.length} ${nx.length === 1 ? 'task' : 'tasks'}${nq ? ' · ' + nq + ' questions' : ''}</div>` : ''}
+    <button class="btn primary finok" data-close>Continue</button></div>`;
+  document.body.appendChild(el); SND.play('done');
+  const close = () => { el.classList.add('out'); setTimeout(() => el.remove(), 180); document.removeEventListener('keydown', esc1); };
+  const esc1 = e => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', esc1);
+  el.addEventListener('click', e => { e.stopPropagation(); if (e.target.closest('[data-snd]')) { SND.on = !SND.on; e.target.closest('[data-snd]').textContent = SND.on ? '🔊' : '🔇'; SND.play('tick'); return; } if (e.target === el || e.target.closest('[data-close]')) close(); });
+  el.querySelector('.finok').focus({preventScroll: true});
+  if (!CALM()) {
+    el.querySelectorAll('[data-n]').forEach(b => { const n = Number(b.dataset.n); if (!n) return; const t0 = performance.now(); (function f(now){ const k = Math.min(1, Math.max(0, now - t0) / 800); b.textContent = Math.round(n * (1 - Math.pow(1 - k, 3))).toLocaleString(); if (k < 1 && b.isConnected) requestAnimationFrame(f); })(t0); });
+    confettiV26(el);
+  }
+}
+function confettiV26(host){
+  const c = document.createElement('canvas'); c.className = 'fincv'; host.prepend(c);
+  const W = c.width = innerWidth, H = c.height = innerHeight, x = c.getContext('2d'), col = ['#3b5bdb', '#7c3aed', '#16a34a', '#f59e0b', '#ec4899', '#0ea5e9'];
+  const ps = Array.from({length: Math.min(150, W / 6)}, (_, i) => { const L = i % 2, a = (L ? -1 : 1) * (.35 + Math.random() * .75); return {x: L ? W + 8 : -8, y: H * .72, vx: Math.cos(a) * (L ? -1 : 1) * (7 + Math.random() * 11) * Math.min(1, W / 900 + .35), vy: -9 - Math.random() * 13, s: 5 + Math.random() * 5, r: Math.random() * 6, vr: (Math.random() - .5) * .3, c: col[i % col.length], d: i % 3}; });
+  const t0 = performance.now(); let last = t0;
+  (function f(now){
+    const k = Math.min(3, (now - last) / 16.7 || 1), age = now - t0; last = now; x.clearRect(0, 0, W, H); x.globalAlpha = Math.max(0, Math.min(1, (3400 - age) / 700));
+    ps.forEach(p => { p.vy += .38 * k; p.vx *= Math.pow(.985, k); p.vy *= Math.pow(.985, k); p.x += p.vx * k; p.y += p.vy * k; p.r += p.vr * k; x.save(); x.translate(p.x, p.y); x.rotate(p.r); x.fillStyle = p.c; if (p.d) x.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2); else { x.beginPath(); x.arc(0, 0, p.s / 2.6, 0, 7); x.fill(); } x.restore(); });
+    if (age < 3400 && c.isConnected) requestAnimationFrame(f); else c.remove();
+  })(t0);
+}
+document.addEventListener('change', e => { const i = e.target.closest && e.target.closest('.card.trk [data-trk="done"]'); if (i && i.checked) SND.play('tick'); }, true);
+
+/* ---------- motion: bars glide from their old value, cards ease in once per page ---------- */
+const _bars = {};
+function glide(){
+  if (CALM()) return;
+  document.querySelectorAll('.today-card .bar.big>i, .trkbar>i, .trk .pbar>i').forEach((b, i) => {
+    const k = S.data.student.id + (b.closest('[data-tid]') ? b.closest('[data-tid]').dataset.tid : b.parentNode.className), to = b.style.width, from = _bars[k];
+    _bars[k] = to; if (from === undefined || from === to) return;
+    b.style.transition = 'none'; b.style.width = from; b.getBoundingClientRect(); b.style.transition = ''; b.style.width = to;
+  });
+  const j = S._just && document.querySelector(`.item[data-id="${S._just}"]`); S._just = null; if (j) j.classList.add('just');
+}
+let _seenPage = '';
+function easeIn(){
+  const p = document.getElementById('pane'), k = S.mode === 'admin' ? S.admin.sid + S.admin.stab : S.tab; if (!p || k === _seenPage) return;
+  _seenPage = k; p.classList.add('easein'); clearTimeout(easeIn.t); easeIn.t = setTimeout(() => document.querySelectorAll('.easein').forEach(x => x.classList.remove('easein')), 700);
+}
+const _trkMountV26 = trkMount;
+trkMount = function (){
+  const r = _trkMountV26(), c = document.querySelector('.card.trk'), p = document.getElementById('pane');
+  if (c) { const h = c.querySelector('h2'); if (h) h.textContent = 'Sources & tests'; if (S.mode !== 'admin' && p) p.appendChild(c); }
+  try { glide(); easeIn(); } catch (e) {}
+  return r;
+};
+const _trkRefreshV26 = trkRefresh;
+trkRefresh = function (){ _trkRefreshV26(); const h = document.querySelector('.card.trk h2'); if (h) h.textContent = 'Sources & tests'; try { glide(); } catch (e) {} };
+
+document.head.insertAdjacentHTML('beforeend', `<style>
+:root{--bg:#f6f7fb;--line:#e6e9f1;--line2:#eff1f6;--sh:0 1px 2px rgba(15,23,42,.04);--ease:cubic-bezier(.2,.8,.2,1)}
+@media (min-width:861px){.mtop{display:none!important}}
+.card,.hcard{box-shadow:var(--sh)}
+.hcard{transition:transform .25s var(--ease),box-shadow .25s var(--ease)}
+.hcard .big,.sday .dn,.trk input,.qn input,.finst b{font-variant-numeric:tabular-nums}
+.hcard .lbl{text-transform:none;letter-spacing:0;font-weight:600;font-size:13px}
+.hcard.exam{background:#3451c6}.hcard.exam::after{display:none}
+.ring b{color:transparent}
+.bar>i,.trkbar>i,.pbar>i{transition:width .7s var(--ease)}
+.nav,.btn,.qbtn,.iconbtn,.sday{transition:background .15s,border-color .15s,color .15s,transform .15s,opacity .15s}
+.btn:active,.sday:active,.qbtn:active{transform:scale(.97)}
+:where(button,a,input,summary):focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.item{align-items:flex-start;padding:14px 6px;transition:background .15s}
+.item:hover{background:#fafbfe}
+.item input[type=checkbox]{transition:background .18s,border-color .18s,transform .18s var(--ease);margin-top:4px}
+.item input[type=checkbox]:hover{border-color:var(--brand)}
+.item .txt{display:block;font-weight:600;font-size:15px;line-height:1.45;padding-top:3px}
+.item .sub{display:block;font-size:13.5px;line-height:1.45;color:var(--muted);margin-top:2px;max-width:72ch}
+.item.done .txt,.item.done .sub{text-decoration:none!important;color:#8792a6}
+.item .meta{margin-top:7px}
+.item .pill,.syschip{background:#f3f5f9!important;color:#5b6780!important;border:0!important;font-size:11.5px;font-weight:600;padding:2px 8px;border-radius:6px}
+.item .pill.bad{background:var(--bad-soft)!important;color:var(--bad)!important}
+.item.is-exam .pill.Exam{background:var(--warn-soft)!important;color:#9a5b00!important}
+.item [data-act=part],.item .prog{display:none}
+.qbtn{border-color:transparent;background:transparent;color:var(--muted)}.qbtn:hover{background:var(--brand-soft);border-color:transparent}
+.qn{display:inline-flex;align-items:center;gap:5px;flex:none;height:30px;padding:0 9px 0 4px;border:1.5px solid #d5dbe8;border-radius:9px;background:#fff;cursor:text;transition:border-color .15s,box-shadow .15s,background .15s}
+.qn:hover{border-color:#aab6d3}.qn:focus-within{border-color:var(--brand);box-shadow:0 0 0 3px rgba(59,91,219,.14)}
+.qn input{width:36px;border:0;outline:0;background:transparent;font:700 14px var(--font);color:var(--ink);text-align:right;padding:0;appearance:textfield;-moz-appearance:textfield}
+.qn input::-webkit-inner-spin-button,.qn input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.qn input::placeholder{color:#a9b3c6;font-weight:500}.qn span{font-size:12px;font-weight:600;color:var(--muted)}
+.item.done .qn{background:var(--ok-soft);border-color:#bfe8cd}.item.done .qn input,.item.done .qn span{color:#167a3e}
+.qn.ro{height:26px;padding:0 9px;font:700 13px var(--font);background:var(--ok-soft);border-color:#bfe8cd;color:#167a3e}
+.item.just input[type=checkbox]:checked{animation:tk .42s var(--ease)}.item.just.done .qn{animation:tk .42s var(--ease)}
+@keyframes tk{0%{transform:scale(.7)}45%{transform:scale(1.18)}100%{transform:none}}
+@keyframes ein{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.easein>*{animation:ein .4s var(--ease) both}.easein>*:nth-child(2){animation-delay:.05s}.easein>*:nth-child(3){animation-delay:.1s}.easein>*:nth-child(n+4){animation-delay:.15s}
+@media (hover:hover) and (min-width:861px){.item .acts .iconbtn{opacity:.35}.item:hover .acts .iconbtn,.item .acts .iconbtn:focus-visible{opacity:1}}
+.trk .trow{min-height:46px}.trk .tnum input{border-color:#d5dbe8}.trk .tnum input:focus{outline:0;border-color:var(--brand);box-shadow:0 0 0 3px rgba(59,91,219,.14)}
+.trk .tnum .muted{min-width:62px}
+.trk .tchk input{appearance:none;-webkit-appearance:none;width:20px!important;min-width:20px;height:20px;padding:0!important;border:2px solid #c9d1e1;border-radius:6px;display:grid;place-items:center;margin:0;cursor:pointer;flex:none}
+.trk .tchk input:checked{background:var(--ok);border-color:var(--ok)}.trk .tchk input:checked::after{content:'';width:5px;height:10px;border:solid #fff;border-width:0 2.5px 2.5px 0;transform:rotate(45deg) translate(-1px,-1px)}
+.modal.fin{overflow:hidden;transition:opacity .18s}.modal.fin.out{opacity:0}
+.fincv{position:fixed;inset:0;pointer-events:none;z-index:2}
+.finc{position:relative;text-align:center;max-width:420px!important;padding:32px 28px 26px!important;border-radius:22px!important;animation:finin .45s var(--ease)!important}
+@keyframes finin{from{opacity:0;transform:translateY(18px) scale(.94)}to{opacity:1;transform:none}}
+.finc h2{font-size:23px;font-weight:800;margin:14px 0 4px;text-wrap:balance}.finc p{margin:0}
+.finsnd{position:absolute;right:14px;top:14px}
+.finring{width:92px;height:92px;fill:none;stroke-width:6;stroke-linecap:round;stroke-linejoin:round}
+.finring circle{stroke:#e3f5e9}.finring .a{stroke:var(--ok);stroke-dasharray:264;transform:rotate(-90deg);transform-origin:50% 50%;animation:fr .7s ease-out both}
+.finring path{stroke:var(--ok);stroke-width:7;stroke-dasharray:52;animation:fp .35s .55s ease-out both}
+@keyframes fr{from{stroke-dashoffset:264}to{stroke-dashoffset:0}}@keyframes fp{from{stroke-dashoffset:52}to{stroke-dashoffset:0}}
+.finst{display:flex;justify-content:center;gap:8px;margin:20px 0 0}.finst>div{flex:1;min-width:0;padding:12px 6px;border-radius:12px;background:#f6f7fb}
+.finst b{display:block;font:800 21px var(--head)}.finst span{font-size:12px;color:var(--muted)}
+.finnx{margin-top:14px;font-size:13.5px;color:var(--ink2)}.finok{width:100%;margin-top:20px;padding:12px}
+@media (max-width:640px){.qn input,.trk .tnum input{font-size:16px}.trk .trow .small.grow{white-space:nowrap}.item{row-gap:4px}.item .t{flex:1 1 0}.item:has(.qn) .t{flex:1 1 60%}.item .acts{margin-top:0}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-delay:0s!important;transition-duration:.01ms!important}}
+</style>`);
+if (S.data) { try { rerender(); } catch (e) {} }
 </script>
 </body>
 </html>
