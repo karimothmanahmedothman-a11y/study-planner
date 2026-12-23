@@ -1833,12 +1833,9 @@ trkLoad = function (){
   return v;
 };
 /* only sync against data that just came from the server, never an old cached copy */
-const _callV25 = call;
-call = async function (a, p){
-  const r = await _callV25(a, p);
-  if ((a === 'me' || a === 'student') && r && r.student) S._trkLive = r.student.id;
-  return r;
-};
+const TRK_OLD = new WeakSet(); if (S.data) TRK_OLD.add(S.data);
+const _storeGetV25 = store.get;
+store.get = function (k){ const r = _storeGetV25.call(store, k); if (/^sp:(s|admin:s):/.test(k) && r && r.d && typeof r.d === 'object') TRK_OLD.add(r.d); return r; };
 const TRK_BRAND = /^(amboss|uworld|synapse)$/, TRK_STOP = /^(the|and|for|from|with|your|non|left|qs|questions?|question|forms?|retired|high|yield|plan|qbank|step|unused|timed)$/;
 const trkWords = s => String(s || '').toLowerCase().split(/[^a-z]+/).filter(w => w.length > 2 && !TRK_STOP.test(w));
 const trkStem = w => w.slice(0, 6);
@@ -1868,7 +1865,7 @@ function trkWant(it, c, used){
   return {n: (s && trkNum(s.questions)) || qDoneOf(it), k: s ? s.id : '', from: s ? String(s.source || '') : ''};
 }
 function trkSync(){
-  const d = S.data; if (!d || !d.student || S._trkLive !== d.student.id || !Array.isArray(d.plan)) return;
+  const d = S.data; if (!d || !d.student || TRK_OLD.has(d) || !Array.isArray(d.plan)) return;
   const v = trkLoad(); if (!v.src.length && !v.tests.length) return;
   let ch = false; const cr = v.cr = v.cr || {}, used = new Set(Object.values(cr).map(c => c.k).filter(Boolean));
   d.plan.forEach(it => {
