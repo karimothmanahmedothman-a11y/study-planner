@@ -2261,13 +2261,13 @@ if (V28) {
     if (document.querySelector('.fd') || !S.data) return;
     const go = t => () => { S.tab = t; renderStudent(); scrollTo(0, 0); }, t = today(), student = S.mode === 'student';
     const tabs = student ? ST_TABS.map(([k, i, n]) => ({i, n, g: 'Go to', f: go(k)})) : [];
-    const acts = [{i: 'clock', n: 'Start a focus block', g: 'Do', k: 'pomodoro timer', f: () => { const p = document.getElementById('pomoPill'); if (p && !document.getElementById('pomoPanel')) p.click(); }}, {i: 'chart', n: 'Log a score', g: 'Do', k: 'block exam percent', f: go('scores')}, {i: 'x', n: 'Add a missed question', g: 'Do', k: 'wrong mistake', f: go('missed')}, {i: 'home', n: H.classList.contains('dark') ? 'Light mode' : 'Dark mode', g: 'Do', k: 'theme night', f: flipTheme}, {i: 'bulb', n: SND.on ? 'Sounds off' : 'Sounds on', g: 'Do', k: 'mute volume', f: () => { SND.on = !SND.on; toast(SND.on ? 'Sounds on' : 'Sounds off'); }}];
+    const acts = [{i: 'clock', n: 'Start a focus block', g: 'Do', k: 'pomodoro timer', f: () => { const p = document.getElementById('pomoPill'); if (p && !document.getElementById('pomoPanel')) p.click(); }}, {i: 'list', n: 'Add questions to my plan', g: 'Do', k: 'goal per day finish by review source', f: () => window.openGoal()}, {i: 'chart', n: 'Log a score', g: 'Do', k: 'block exam percent', f: go('scores')}, {i: 'x', n: 'Add a missed question', g: 'Do', k: 'wrong mistake', f: go('missed')}, {i: 'home', n: H.classList.contains('dark') ? 'Light mode' : 'Dark mode', g: 'Do', k: 'theme night', f: flipTheme}, {i: 'bulb', n: SND.on ? 'Sounds off' : 'Sounds on', g: 'Do', k: 'mute volume', f: () => { SND.on = !SND.on; toast(SND.on ? 'Sounds on' : 'Sounds off'); }}];
     const items = S.data.plan.map(x => ({i: x.type === 'Exam' ? 'target' : x.done ? 'check' : 'list', n: itemSplit(x.text)[0], s: fmtShort(x.date), g: 'Plan', d: x.date, f: () => { S.weekStart = mondayOf(x.date); S.tab = 'week'; renderStudent(); }}));
     const el = document.createElement('div'); el.className = 'fd'; el.innerHTML = `<div class="fdb" role="dialog" aria-label="Search"><div class="fdi">${FIND}<input placeholder="Search your plan or jump to a page" aria-label="Search" autocomplete="off" spellcheck="false"><kbd>esc</kbd></div><div class="fdl"></div></div>`;
     document.body.appendChild(el); const inp = el.querySelector('input'), list = el.querySelector('.fdl'); let cur = 0, rows = [];
     const draw = () => {
       const w = inp.value.toLowerCase().split(/\s+/).filter(Boolean), hit = o => { const s = (o.n + ' ' + (o.s || '') + ' ' + (o.k || '')).toLowerCase(); return w.every(x => s.includes(x)); };
-      rows = w.length ? tabs.concat(acts).filter(hit).slice(0, 6).concat(items.filter(hit).sort((a, b) => (a.d < t) - (b.d < t) || (a.d < b.d ? -1 : 1)).slice(0, 8)) : acts.slice(0, 4).concat(tabs.slice(0, 7));
+      rows = w.length ? tabs.concat(acts).filter(hit).slice(0, 6).concat(items.filter(hit).sort((a, b) => (a.d < t) - (b.d < t) || (a.d < b.d ? -1 : 1)).slice(0, 8)) : acts.slice(0, 5).concat(tabs.slice(0, 7));
       cur = Math.min(cur, Math.max(0, rows.length - 1)); let g = '';
       list.innerHTML = rows.length ? rows.map((o, i) => (o.g !== g ? `<div class="fdg">${g = o.g}</div>` : '') + `<button class="${i === cur ? 'on' : ''}" data-i="${i}">${ic(o.i, 'sm')}<span>${esc(o.n)}</span>${o.s ? `<i>${esc(o.s)}</i>` : ''}</button>`).join('') : '<div class="fde">Nothing matches. Try a topic, a test or a page name.</div>';
     };
@@ -2352,6 +2352,170 @@ html.v28 .today-card{padding:16px 14px 6px}html.v28 .sday .dn{width:38px;height:
 </style>`);
   if (store.get('sp:theme') === 'dark') setTheme('dark');
   if (S.data && S.mode === 'student') try { dress(); } catch (e) { console.error('v28', e); }
+}
+/* =====================================================================
+   v29: question goals. "20 a day of X" or "X done by a date": the page works out the days and adds them to the plan
+   ===================================================================== */
+{
+  const RX = /^(\d+) Qs · (.+) \((\d+)–(\d+) of (\d+)\)$/, API = NEW_API.replace(/planner$/, 'runs');
+  const WDN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], dow = d => parseIso(d).getDay(), clean = s => String(s || '').replace(/[()·:–]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+  const isRun = x => /^run[a-z0-9]{5}\d{4}$/.test(x.id) && RX.test(x.text);
+  const same = (a, b) => clean(a).toLowerCase() === clean(b).toLowerCase();
+  const pl = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
+  const nm = () => S.mode === 'admin';
+
+  /* every goal is read back from the plan itself, so ticking, moving and typing numbers all count */
+  function runs() {
+    const by = {}; ((S.data && S.data.plan) || []).filter(isRun).forEach(x => (by[x.id.slice(0, 8)] = by[x.id.slice(0, 8)] || []).push(x));
+    return Object.keys(by).map(id => {
+      const rows = by[id].sort((a, b) => a.date < b.date ? -1 : 1), t = today(); let done = 0, behind = 0, total = 0; const per = {};
+      rows.forEach(x => { const m = x.text.match(RX), q = +m[1], n = x.done ? Number(x.doneQ) || q : Math.min(q, Number(x.doneQ) || 0); done += n; total = Math.max(total, +m[5]); if (!x.done && x.date < t) behind += q - n; if (!x.done) per[q] = (per[q] || 0) + 1; });
+      const open = rows.filter(x => !x.done), left = open.length ? Math.max(0, total - done) : 0;
+      return { id, name: rows[rows.length - 1].text.match(RX)[2], rows, open, total, done: Math.min(done, total), left, behind, per: +(Object.keys(per).sort((a, b) => per[b] - per[a] || b - a)[0] || 0), ends: open.length ? open[open.length - 1].date : '' };
+    });
+  }
+
+  /* the maths. Returns [{date, q}], or an error */
+  function spread(o) {
+    const out = [], total = Math.round(o.total), skip = o.skip || new Set(); const ok = d => o.days.includes(dow(d)) && !skip.has(d);
+    if (!(total > 0)) return { err: 'Type how many questions there are.' };
+    if (!o.days.length) return { err: 'Pick at least one day of the week.' };
+    if (o.mode === 'day') {
+      const per = Math.round(o.per); if (!(per > 0)) return { err: 'Type how many a day.' }; if (per > 200) return { err: '200 a day is the most.' };
+      let left = total, d = o.start; for (let i = 0; left > 0 && i < 800; i++, d = addDays(d, 1)) if (ok(d)) { const q = Math.min(per, left); out.push({ date: d, q }); left -= q; }
+      if (left > 0 || out.length > 300) return { err: 'That would take too long. Try more questions a day.' };
+    } else {
+      if (!o.end || o.end < o.start) return { err: 'Pick a finish date after the start.' };
+      const L = []; for (let d = o.start; d <= o.end && L.length <= 300; d = addDays(d, 1)) if (ok(d)) L.push(d);
+      if (!L.length) return { err: 'No study days before that date.' };
+      const n = Math.min(L.length, total); if (Math.ceil(total / n) > 200) return { err: 'That is ' + Math.ceil(total / n) + ' a day. Pick a later date.' };
+      if (n > 300) return { err: 'Pick an earlier date.' };
+      for (let i = 0; i < n; i++) out.push({ date: L[i], q: Math.floor((i + 1) * total / n) - Math.floor(i * total / n) });
+    }
+    return { out };
+  }
+  window.goalSpread = spread;
+
+  const testDays = () => new Set(S.data.plan.filter(x => x.type === 'Exam' && !x.done).map(x => x.date).concat(S.data.student.examDate ? [S.data.student.examDate] : []));
+  /* days off are read from the plan: a weekday that is empty, or only says "off", for the next weeks */
+  function studyDays() {
+    const t = today(), P = S.data.plan.filter(x => x.type !== 'Session' && x.date >= t && !isRun(x)), last = P.reduce((m, x) => x.date > m ? x.date : m, ''), seen = {}, busy = {};
+    for (let i = 0, d = t; i < 35 && d <= last; i++, d = addDays(d, 1)) { const w = dow(d); seen[w] = (seen[w] || 0) + 1; if (P.some(x => x.date === d && !/\b(day off|rest day|free day|\w+day off)\b/i.test(x.text))) busy[w] = 1; }
+    const off = WDN.map((_, i) => i).filter(w => seen[w] >= 2 && !busy[w]); return [0, 1, 2, 3, 4, 5, 6].filter(w => off.length > 4 || !off.includes(w));
+  }
+  const loadOn = (d, not) => S.data.plan.filter(x => x.date === d && x.type === 'Qbank' && !x.done && !not.has(x.id)).reduce((a, x) => a + qCount(x.text), 0);
+
+  async function send(body) {
+    const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(Object.assign({ auth: AUTH, studentId: nm() ? S.admin.sid : undefined }, body)) });
+    const j = await r.json(); if (!j.ok) throw new Error(j.error || 'Not saved'); return j.data;
+  }
+  function took(r) {
+    const gone = new Set(r.removed || []), set = Object.fromEntries((r.settled || []).map(x => [x.id, x]));
+    S.data.plan = S.data.plan.filter(x => !gone.has(x.id)).map(x => set[x.id] ? Object.assign(x, set[x.id]) : x).concat((r.added || []).map(x => Object.assign({ doneAt: '', note: '', movedFrom: '', doneQ: '' }, x)));
+    try { if (S.mode === 'student') store.set('sp:s:' + AUTH.s, { t: Date.now(), d: S.data }); } catch (e) {}
+    rerender();
+  }
+  const toItems = (out, name, from, total) => { let a = from; return out.map(x => { const t = `${x.q} Qs · ${name} (${a + 1}–${a + x.q} of ${total})`; a += x.q; return { date: x.date, text: t }; }); };
+  const settleOf = R => R.open.filter(x => Number(x.doneQ) > 0).map(x => { const m = x.text.match(RX), n = Math.min(+m[1], Number(x.doneQ)); return { id: x.id, text: `${n} Qs · ${m[2]} (${m[3]}–${+m[3] + n - 1} of ${m[5]})` }; });
+
+  /* ---------- the box ---------- */
+  function openGoal(pre) {
+    if (typeof isDemoMode === 'function' && isDemoMode()) return demoToast(); if (document.querySelector('.gd')) return;
+    pre = pre || {}; const R = pre.run ? runs().find(r => r.id === pre.run) : null, t = today(), exam = S.data.student.examDate || '';
+    const src = trkLoad().src.filter(s => trkNum(s.left) > 0), days = R ? [...new Set(R.rows.map(x => dow(x.date)))] : studyDays();
+    const st = { mode: 'day', days: days.length ? days : [0, 1, 2, 3, 4, 5, 6] }, left0 = R ? R.left : pre.left || '';
+    const el = document.createElement('div'); el.className = 'fd gd';
+    el.innerHTML = `<form class="fdb gdb" role="dialog" aria-label="Add questions to the plan" autocomplete="off">
+      <div class="gdh"><b>${R ? 'Change ' + esc(R.name) : 'Add questions to ' + (nm() ? 'the plan' : 'my plan')}</b><button type="button" class="iconbtn" data-g="x" aria-label="Close">✕</button></div>
+      ${R ? `<p class="small muted" style="margin:0">${R.done} of ${R.total} done, ${R.left} left. The rest is worked out again from the start date.</p>` : `<label class="f">What<input name="name" maxlength="60" placeholder="e.g. UWSA 3 review, CMS forms" value="${esc(pre.name || '')}" required></label>
+      ${src.length ? `<div class="gdc">${src.map(s => `<button type="button" data-g="src" data-id="${esc(s.id)}">${esc(s.n)} <span class="muted">${trkNum(s.left)}</span></button>`).join('')}</div>` : ''}`}
+      <div class="gd2"><label class="f">${R ? 'Questions left' : 'Total questions'}<input name="total" type="number" min="1" max="20000" inputmode="numeric" value="${left0}" placeholder="160" required></label><label class="f">Start<input name="start" type="date" min="${t}" value="${t}" required></label></div>
+      <div class="gds" role="group" aria-label="How to plan it"><button type="button" data-g="day" aria-pressed="true">So many a day</button><button type="button" data-g="end" aria-pressed="false">Finish by a date</button></div>
+      <div class="gd2" data-for="day"><label class="f">Questions a day<input name="per" type="number" min="1" max="200" inputmode="numeric" value="${R ? R.per || '' : ''}" placeholder="20"></label></div>
+      <div class="gd2" data-for="end" hidden><label class="f">In how many study days<input name="n" type="number" min="1" max="300" inputmode="numeric" placeholder="10"></label><label class="f">Or by this date<input name="end" type="date" min="${t}" value="${R ? R.ends : ''}"></label></div>
+      <div><div class="small muted" style="margin-bottom:6px">Days</div><div class="gdw">${WDN.map((w, i) => `<button type="button" data-g="w" data-w="${i}" aria-pressed="${st.days.includes(i)}">${w}</button>`).join('')}</div></div>
+      <label class="gdk"><input type="checkbox" name="skip" checked><span>Skip practice test days</span></label>
+      <label class="gdk" data-rep hidden><input type="checkbox" name="rep"><span></span></label>
+      <div class="gdo" aria-live="polite"></div>
+      <div class="gdf">${R ? '<button type="button" class="btn" data-g="stop">Stop this goal</button>' : ''}<button class="btn primary" data-save>${R ? 'Save' : 'Add to plan'}</button></div></form>`;
+    document.body.appendChild(el); const f = el.querySelector('form'), F = n => f.elements[n], O = el.querySelector('.gdo'); let plan = null, old = [];
+    const skip = () => F('skip').checked ? testDays() : new Set(S.data.student.examDate ? [S.data.student.examDate] : []);
+    const dayN = n => { let d = F('start').value, k = 0, sk = skip(); for (let i = 0; i < 800; i++, d = addDays(d, 1)) if (st.days.includes(dow(d)) && !sk.has(d) && ++k >= n) return d; return ''; };
+    const draw = () => {
+      const total = Math.round(+F('total').value), o = { total, start: F('start').value || t, mode: st.mode, per: +F('per').value, end: F('end').value, days: st.days, skip: skip() }, name = R ? R.name : clean(F('name').value);
+      if (o.start < t) o.start = t;
+      // the same questions already planned another way
+      old = R || !name ? [] : S.data.plan.filter(x => x.type === 'Qbank' && !x.done && !Number(x.doneQ) && x.date >= t && (isRun(x) ? same(x.text.match(RX)[2], name) : (() => { const s = src.find(s => same(s.n, name)), L = s ? trkSourcesFor(x.text, trkLoad().src) : []; return s && L[0] === s; })()));
+      const rep = el.querySelector('[data-rep]'), od = new Set(old.map(x => x.date)).size; rep.hidden = !(old.length && nm()); if (old.length) rep.querySelector('span').textContent = `Take ${name} off the ${pl(od, 'day')} it is already on`;
+      const res = spread(o); plan = res.out || null; el.querySelector('[data-save]').disabled = !plan || !name;
+      if (!plan) { O.innerHTML = `<span class="muted">${F('total').value ? esc(res.err) : 'Type the numbers and it works out the rest.'}</span>`; return; }
+      const a = plan[0], z = plan[plan.length - 1], top = Math.max(...plan.map(x => x.q)), low = Math.min(...plan.map(x => x.q)), not = new Set((R ? R.open : rep.hidden || !F('rep').checked ? [] : old).map(x => x.id));
+      const L = plan.map(x => ({ d: x.date, was: loadOn(x.date, not), q: x.q })), mx = L.reduce((m, x) => x.was + x.q > m.was + m.q ? x : m), warn = [];
+      if (exam && z.date >= exam) { const ds = []; for (let d = o.start; d < exam; d = addDays(d, 1)) if (st.days.includes(dow(d)) && !o.skip.has(d)) ds.push(d); const need = ds.length ? Math.ceil(total / ds.length) : 0; warn.push(`Ends after the exam (${fmtShort(exam)}).` + (need && need <= 200 ? ` <button type="button" class="linkbtn" data-g="need" data-n="${need}">Do ${need} a day instead</button>` : ' There is no room for all of it.')); }
+      if (old.length && !nm()) warn.push(`${esc(name)} is already in your plan on ${pl(od, 'day')}. This adds to it.`);
+      O.innerHTML = `<b>${st.mode === 'day' ? `${pl(plan.length, 'day')}, done ${fmtDay(z.date)}` : `${low === top ? top : low + ' to ' + top} a day for ${pl(plan.length, 'day')}`}</b><span>${fmtShort(a.date)} to ${fmtShort(z.date)}${st.mode === 'day' && z.q !== a.q ? `, last day ${z.q}` : ''}.${mx.was ? ` Busiest day: ${fmtDay(mx.d)}, about ${mx.was} already there + ${mx.q} = ${mx.was + mx.q}.` : ''}</span>${warn.map(w => `<span class="gdr">${w}</span>`).join('')}`;
+    };
+    const mode = m => { st.mode = m; el.querySelectorAll('[data-for]').forEach(x => { x.hidden = x.dataset.for !== m; }); el.querySelectorAll('.gds button').forEach(b => b.setAttribute('aria-pressed', b.dataset.g === m)); draw(); };
+    const close = () => { el.classList.add('out'); setTimeout(() => el.remove(), 140); document.removeEventListener('keydown', esck, true); }, esck = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    document.addEventListener('keydown', esck, true);
+    f.addEventListener('input', e => { if (e.target.name === 'n') { const n = Math.round(+e.target.value); F('end').value = n > 0 ? dayN(Math.min(n, 300)) : ''; } if (e.target.name === 'end') F('n').value = ''; if (e.target.name === 'start' && F('n').value) F('end').value = dayN(+F('n').value); if (e.target.name === 'name') { const s = src.find(s => same(s.n, e.target.value)); if (s && !F('total').value) F('total').value = trkNum(s.left); } draw(); });
+    el.addEventListener('click', async e => {
+      if (e.target === el) return close(); const b = e.target.closest('[data-g]'); if (!b) return; const g = b.dataset.g;
+      if (g === 'x') return close(); if (g === 'day' || g === 'end') return mode(g);
+      if (g === 'src') { const s = src.find(s => s.id === b.dataset.id); F('name').value = clean(s.n); F('total').value = trkNum(s.left); draw(); return F(st.mode === 'day' ? 'per' : 'n').focus(); }
+      if (g === 'w') { const w = +b.dataset.w; st.days = st.days.includes(w) ? st.days.filter(x => x !== w) : st.days.concat(w); b.setAttribute('aria-pressed', st.days.includes(w)); if (F('n').value) F('end').value = dayN(+F('n').value); return draw(); }
+      if (g === 'need') { F('per').value = b.dataset.n; return mode('day'); }
+      if (g === 'stop') { if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again to stop it'; return; } b.disabled = true; try { took(await send({ run: R.id, remove: R.open.map(x => x.id), settle: settleOf(R) })); close(); toast(R.name + ' taken off the plan'); } catch (x) { b.disabled = false; toast(x.message); } }
+    });
+    f.addEventListener('submit', async e => {
+      e.preventDefault(); draw(); if (!plan) return; const b = el.querySelector('[data-save]'), name = R ? R.name : clean(F('name').value), left = Math.round(+F('total').value); if (!name) return; b.disabled = true; b.textContent = 'Adding…';
+      try {
+        const r = await send({ run: R ? R.id : undefined, items: toItems(plan, name, R ? R.done : 0, R ? R.done + left : left), remove: R ? R.open.map(x => x.id) : nm() && F('rep').checked ? old.map(x => x.id) : [], settle: R ? settleOf(R) : [] });
+        const v = trkLoad(), s = v.src.find(s => same(s.n, name)); let ch = false;
+        if (!s) { v.src.push({ id: trkId(), n: name, total: left, left }); ch = true; } else if (trkNum(s.left) !== left) { s.left = left; s.total = Math.max(trkNum(s.total), left); ch = true; }
+        S.weekStart = S.weekStart || mondayOf(today()); if (ch) trkSave(v); took(r); close(); SND.play('save'); toast(R ? 'Goal updated' : `${name}: ${pl(plan.length, 'day')} added`);
+      } catch (x) { b.disabled = false; b.textContent = R ? 'Save' : 'Add to plan'; toast(x.message); }
+    });
+    draw(); setTimeout(() => (R ? F('per') : pre.name ? F('per') : F('name')).focus(), 60);
+  }
+  window.openGoal = openGoal;
+
+  /* missed days: same number a day, moved on from today */
+  async function catchUpGoal(id, b) {
+    const R = runs().find(r => r.id === id); if (!R) return; const days = [...new Set(R.rows.map(x => dow(x.date)))];
+    const res = spread({ total: R.left, start: today(), mode: 'day', per: R.per || 20, days, skip: testDays() }); if (!res.out) return toast(res.err);
+    b.disabled = true; try { took(await send({ run: R.id, items: toItems(res.out, R.name, R.done, R.total), remove: R.open.map(x => x.id), settle: settleOf(R) })); const z = res.out[res.out.length - 1].date, ex = S.data.student.examDate; toast(`${R.name}: now done ${fmtShort(z)}${ex && z >= ex ? ', after the exam' : ''}`); } catch (x) { b.disabled = false; toast(x.message); }
+  }
+
+  /* ---------- on the page ---------- */
+  function goalCard() {
+    const L = runs().filter(r => r.open.length);
+    return `<div class="goals${L.length ? ' card' : ''}">${L.length ? '<h2>Question goals</h2>' : ''}${L.map(r => `<div class="goal"><div class="gr"><b>${esc(r.name)}</b><span class="small muted">${r.done} of ${r.total} · ${r.per} a day · done ${fmtShort(r.ends)}</span></div><div class="trkbar"><i style="width:${Math.round(r.done / r.total * 100)}%"></i></div><div class="gr">${r.behind ? `<span class="small gdr">${pl(r.behind, 'question')} behind</span>` : '<span></span>'}<span>${r.behind ? `<button class="linkbtn small" data-goal="up" data-id="${r.id}">Move to today onwards</button>` : ''}<button class="linkbtn small" data-goal="ed" data-id="${r.id}">Change</button></span></div></div>`).join('')}<button class="${L.length ? 'linkbtn small' : 'btn'}" data-goal="new">+ Add questions to ${nm() ? 'the plan' : 'my plan'}</button></div>`;
+  }
+  const _trkMountV29 = trkMount;
+  trkMount = function () {
+    const r = _trkMountV29(); const pane = document.getElementById('pane'); document.querySelectorAll('.goals').forEach(x => x.remove());
+    if (!pane || !S.data || !(nm() ? S.admin.stab === 'plan' : S.tab === 'home')) return r;
+    const tc = pane.querySelector('.today-card'), tk = pane.querySelector('.card.trk'); (tc || tk) ? (tc || tk).insertAdjacentHTML('afterend', goalCard()) : pane.insertAdjacentHTML('afterbegin', goalCard());
+    const on = runs().filter(r => r.open.length).map(r => clean(r.name).toLowerCase());
+    if (tk) trkLoad().src.forEach(s => { if (!(trkNum(s.left) > 0) || on.includes(clean(s.n).toLowerCase())) return; const row = tk.querySelector(`[data-tid="${CSS.escape(s.id)}"] .tnum`); if (row) row.insertAdjacentHTML('afterend', `<button class="linkbtn small" data-goal="src" data-id="${esc(s.id)}">Plan it</button>`); });
+    S._qsAsked = S._qsAsked || {}; S.data.plan.forEach(x => { if (isRun(x) && /review/i.test(x.text)) S._qsAsked[x.id] = 1; });   // reviewing is not a block: no score question
+    return r;
+  };
+  const _trkRefreshV29 = trkRefresh; trkRefresh = function () { const r = _trkRefreshV29.apply(this, arguments); trkMount(); return r; };
+  const _srcForV29 = trkSourcesFor; trkSourcesFor = function (text, src) { const m = String(text || '').match(RX); if (!m) return _srcForV29(text, src); const s = src.find(s => same(s.n, m[2])); return s ? [s] : []; };
+  window.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-goal]'); if (!b) return; e.preventDefault(); e.stopPropagation(); const g = b.dataset.goal, id = b.dataset.id;
+    if (g === 'new') openGoal(); if (g === 'ed') openGoal({ run: id }); if (g === 'up') catchUpGoal(id, b); if (g === 'src') { const s = trkLoad().src.find(s => s.id === id); openGoal({ name: clean(s.n), left: trkNum(s.left) }); } }, true);
+
+  document.head.insertAdjacentHTML('beforeend', `<style>
+.goals{margin:0 0 14px}.goals.card h2{margin:0 0 4px;font-size:17px}.goal{padding:10px 0;border-top:1px solid var(--line)}.goal .trkbar{margin:6px 0}.gr{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}.gr .linkbtn{margin-left:12px;padding:6px 0}.gdr{color:#b45309}.dark .gdr{color:#f5b963}
+.fd.gd{padding-top:min(6vh,60px);overflow:auto}.gdb{max-width:480px;padding:20px;display:grid;gap:14px;overflow:visible!important;background:var(--surface,#fff)}.gdb [hidden]{display:none!important}.gdh{display:flex;justify-content:space-between;align-items:center;font-size:18px}
+.gdb label.f{display:block;font-size:13.5px;font-weight:500}.gdb label.f input{width:100%;margin-top:5px;font-size:16px;min-height:44px}.gd2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.gdc,.gdw{display:flex;flex-wrap:wrap;gap:6px}.gdc button,.gdw button{border:1px solid var(--line);background:none;color:inherit;border-radius:10px;min-height:38px;padding:0 10px;font:500 13.5px var(--font);cursor:pointer}.gdw button{flex:1;padding:0}.gdw button[aria-pressed=true]{background:var(--ink);color:var(--bg,#fff);border-color:var(--ink)}
+.gds{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;border-radius:12px;background:var(--fill,#f3f4f8)}.gds button{border:0;background:none;color:inherit;min-height:40px;border-radius:9px;font:500 14px var(--font);cursor:pointer}.gds button[aria-pressed=true]{background:var(--surface,#fff);box-shadow:0 1px 3px rgba(0,0,0,.14);font-weight:600}
+.gdk{display:flex;gap:9px;align-items:center;font-size:14px;cursor:pointer}.gdk input{width:18px;height:18px;flex:none}.gdo{display:grid;gap:4px;border-top:1px solid var(--line);padding-top:14px;font-size:14px;min-height:76px}.gdo b{font-size:20px;letter-spacing:-.02em}.gdf{display:flex;gap:8px;justify-content:flex-end}.gdf .primary{flex:1}
+</style>`);
+  if (S.data) try { trkMount(); } catch (e) { console.error('v29', e); }
 }
 </script>
 </body>
