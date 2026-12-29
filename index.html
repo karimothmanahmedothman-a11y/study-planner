@@ -2261,7 +2261,7 @@ if (V28) {
     if (document.querySelector('.fd') || !S.data) return;
     const go = t => () => { S.tab = t; renderStudent(); scrollTo(0, 0); }, t = today(), student = S.mode === 'student';
     const tabs = student ? ST_TABS.map(([k, i, n]) => ({i, n, g: 'Go to', f: go(k)})) : [];
-    const acts = [{i: 'clock', n: 'Start a focus block', g: 'Do', k: 'pomodoro timer', f: () => { const p = document.getElementById('pomoPill'); if (p && !document.getElementById('pomoPanel')) p.click(); }}, {i: 'list', n: 'Add questions to my plan', g: 'Do', k: 'goal per day finish by review source', f: () => window.openGoal()}, {i: 'chart', n: 'Log a score', g: 'Do', k: 'block exam percent', f: go('scores')}, {i: 'x', n: 'Add a missed question', g: 'Do', k: 'wrong mistake', f: go('missed')}, {i: 'home', n: H.classList.contains('dark') ? 'Light mode' : 'Dark mode', g: 'Do', k: 'theme night', f: flipTheme}, {i: 'bulb', n: SND.on ? 'Sounds off' : 'Sounds on', g: 'Do', k: 'mute volume', f: () => { SND.on = !SND.on; toast(SND.on ? 'Sounds on' : 'Sounds off'); }}];
+    const acts = [{i: 'clock', n: 'Start a focus block', g: 'Do', k: 'pomodoro timer', f: () => { const p = document.getElementById('pomoPill'); if (p && !document.getElementById('pomoPanel')) p.click(); }}, {i: 'list', n: 'Add questions to my plan', g: 'Do', k: 'goal per day finish by review source', f: () => window.openGoal()}, {i: 'chart', n: 'Log a score', g: 'Do', k: 'block exam percent', f: go('scores')}, {i: 'refresh', n: 'Change my plan', g: 'Do', k: 'day off catch up travel lighter swap', f: go('change')}, {i: 'x', n: 'Add a missed question', g: 'Do', k: 'wrong mistake', f: go('missed')}, {i: 'home', n: H.classList.contains('dark') ? 'Light mode' : 'Dark mode', g: 'Do', k: 'theme night', f: flipTheme}, {i: 'bulb', n: SND.on ? 'Sounds off' : 'Sounds on', g: 'Do', k: 'mute volume', f: () => { SND.on = !SND.on; toast(SND.on ? 'Sounds on' : 'Sounds off'); }}];
     const items = S.data.plan.map(x => ({i: x.type === 'Exam' ? 'target' : x.done ? 'check' : 'list', n: itemSplit(x.text)[0], s: fmtShort(x.date), g: 'Plan', d: x.date, f: () => { S.weekStart = mondayOf(x.date); S.tab = 'week'; renderStudent(); }}));
     const el = document.createElement('div'); el.className = 'fd'; el.innerHTML = `<div class="fdb" role="dialog" aria-label="Search"><div class="fdi">${FIND}<input placeholder="Search your plan or jump to a page" aria-label="Search" autocomplete="off" spellcheck="false"><kbd>esc</kbd></div><div class="fdl"></div></div>`;
     document.body.appendChild(el); const inp = el.querySelector('input'), list = el.querySelector('.fdl'); let cur = 0, rows = [];
@@ -2395,6 +2395,13 @@ html.v28 .today-card{padding:16px 14px 6px}html.v28 .sday .dn{width:38px;height:
     return { out };
   }
   window.goalSpread = spread;
+  const may = () => nm() || S.data.student.canReschedule !== false;
+  /* where a source already is in the plan: days of its own, and days it shares with other sources */
+  function planned(s) {
+    const t = today(), src = trkLoad().src, only = [], shared = [];
+    S.data.plan.forEach(x => { if (x.type !== 'Qbank' || x.done || Number(x.doneQ) || x.date < t) return; if (isRun(x)) { if (same(x.text.match(RX)[2], s.n)) only.push(x); return; } const L = trkSourcesFor(x.text, src); if (L.includes(s)) (L.length === 1 ? only : shared).push(x); });
+    return { only, shared };
+  }
 
   const testDays = () => new Set(S.data.plan.filter(x => x.type === 'Exam' && !x.done).map(x => x.date).concat(S.data.student.examDate ? [S.data.student.examDate] : []));
   /* days off are read from the plan: a weekday that is empty, or only says "off", for the next weeks */
@@ -2405,8 +2412,8 @@ html.v28 .today-card{padding:16px 14px 6px}html.v28 .sday .dn{width:38px;height:
   }
   const loadOn = (d, not) => S.data.plan.filter(x => x.date === d && x.type === 'Qbank' && !x.done && !not.has(x.id)).reduce((a, x) => a + qCount(x.text), 0);
 
-  async function send(body) {
-    const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(Object.assign({ auth: AUTH, studentId: nm() ? S.admin.sid : undefined }, body)) });
+  async function send(body, sid) {
+    const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(Object.assign({ auth: AUTH, studentId: nm() ? sid || S.admin.sid : undefined }, body)) });
     const j = await r.json(); if (!j.ok) throw new Error(j.error || 'Not saved'); return j.data;
   }
   function took(r) {
@@ -2423,36 +2430,39 @@ html.v28 .today-card{padding:16px 14px 6px}html.v28 .sday .dn{width:38px;height:
     if (typeof isDemoMode === 'function' && isDemoMode()) return demoToast(); if (document.querySelector('.gd')) return;
     pre = pre || {}; const R = pre.run ? runs().find(r => r.id === pre.run) : null, t = today(), exam = S.data.student.examDate || '';
     const src = trkLoad().src.filter(s => trkNum(s.left) > 0), days = R ? [...new Set(R.rows.map(x => dow(x.date)))] : studyDays();
+    const ps = !R && pre.name ? src.find(s => same(s.n, pre.name)) : null, was = ps ? planned(ps) : null, isOn = !!(was && was.only.length + was.shared.length); if (was && was.only.length) pre.per = was.only.map(x => qCount(x.text)).sort((a, b) => a - b)[was.only.length >> 1];
     const st = { mode: 'day', days: days.length ? days : [0, 1, 2, 3, 4, 5, 6] }, left0 = R ? R.left : pre.left || '';
     const el = document.createElement('div'); el.className = 'fd gd';
     el.innerHTML = `<form class="fdb gdb" role="dialog" aria-label="Add questions to the plan" autocomplete="off">
-      <div class="gdh"><b>${R ? 'Change ' + esc(R.name) : 'Add questions to ' + (nm() ? 'the plan' : 'my plan')}</b><button type="button" class="iconbtn" data-g="x" aria-label="Close">✕</button></div>
+      <div class="gdh"><b>${R ? 'Edit plan: ' + esc(R.name) : isOn ? 'Edit plan: ' + esc(clean(pre.name)) : 'Add questions to ' + (nm() ? 'the plan' : 'my plan')}</b><button type="button" class="iconbtn" data-g="x" aria-label="Close">✕</button></div>
+      <div class="gdy" data-warn hidden></div>
       ${R ? `<p class="small muted" style="margin:0">${R.done} of ${R.total} done, ${R.left} left. The rest is worked out again from the start date.</p>` : `<label class="f">What<input name="name" maxlength="60" placeholder="e.g. UWSA 3 review, CMS forms" value="${esc(pre.name || '')}" required></label>
       ${src.length ? `<div class="gdc">${src.map(s => `<button type="button" data-g="src" data-id="${esc(s.id)}">${esc(s.n)} <span class="muted">${trkNum(s.left)}</span></button>`).join('')}</div>` : ''}`}
       <div class="gd2"><label class="f">${R ? 'Questions left' : 'Total questions'}<input name="total" type="number" min="1" max="20000" inputmode="numeric" value="${left0}" placeholder="160" required></label><label class="f">Start<input name="start" type="date" min="${t}" value="${t}" required></label></div>
       <div class="gds" role="group" aria-label="How to plan it"><button type="button" data-g="day" aria-pressed="true">So many a day</button><button type="button" data-g="end" aria-pressed="false">Finish by a date</button></div>
-      <div class="gd2" data-for="day"><label class="f">Questions a day<input name="per" type="number" min="1" max="200" inputmode="numeric" value="${R ? R.per || '' : ''}" placeholder="20"></label></div>
+      <div class="gd2" data-for="day"><label class="f">Questions a day<input name="per" type="number" min="1" max="200" inputmode="numeric" value="${R ? R.per || '' : pre.per || ''}" placeholder="20"></label></div>
       <div class="gd2" data-for="end" hidden><label class="f">In how many study days<input name="n" type="number" min="1" max="300" inputmode="numeric" placeholder="10"></label><label class="f">Or by this date<input name="end" type="date" min="${t}" value="${R ? R.ends : ''}"></label></div>
       <div><div class="small muted" style="margin-bottom:6px">Days</div><div class="gdw">${WDN.map((w, i) => `<button type="button" data-g="w" data-w="${i}" aria-pressed="${st.days.includes(i)}">${w}</button>`).join('')}</div></div>
       <label class="gdk"><input type="checkbox" name="skip" checked><span>Skip practice test days</span></label>
-      <label class="gdk" data-rep hidden><input type="checkbox" name="rep"><span></span></label>
+      <label class="gdk" data-rep hidden><input type="checkbox" name="rep" checked><span></span></label>
       <div class="gdo" aria-live="polite"></div>
       <div class="gdf">${R ? '<button type="button" class="btn" data-g="stop">Stop this goal</button>' : ''}<button class="btn primary" data-save>${R ? 'Save' : 'Add to plan'}</button></div></form>`;
-    document.body.appendChild(el); const f = el.querySelector('form'), F = n => f.elements[n], O = el.querySelector('.gdo'); let plan = null, old = [];
+    document.body.appendChild(el); const f = el.querySelector('form'), F = n => f.elements[n], O = el.querySelector('.gdo'); let plan = null, old = [], sh = [];
     const skip = () => F('skip').checked ? testDays() : new Set(S.data.student.examDate ? [S.data.student.examDate] : []);
     const dayN = n => { let d = F('start').value, k = 0, sk = skip(); for (let i = 0; i < 800; i++, d = addDays(d, 1)) if (st.days.includes(dow(d)) && !sk.has(d) && ++k >= n) return d; return ''; };
     const draw = () => {
       const total = Math.round(+F('total').value), o = { total, start: F('start').value || t, mode: st.mode, per: +F('per').value, end: F('end').value, days: st.days, skip: skip() }, name = R ? R.name : clean(F('name').value);
       if (o.start < t) o.start = t;
       // the same questions already planned another way
-      old = R || !name ? [] : S.data.plan.filter(x => x.type === 'Qbank' && !x.done && !Number(x.doneQ) && x.date >= t && (isRun(x) ? same(x.text.match(RX)[2], name) : (() => { const s = src.find(s => same(s.n, name)), L = s ? trkSourcesFor(x.text, trkLoad().src) : []; return s && L[0] === s; })()));
-      const rep = el.querySelector('[data-rep]'), od = new Set(old.map(x => x.date)).size; rep.hidden = !(old.length && nm()); if (old.length) rep.querySelector('span').textContent = `Take ${name} off the ${pl(od, 'day')} it is already on`;
+      const hit = R || !name ? null : src.find(s => same(s.n, name)), on = hit ? planned(hit) : { only: R || !name ? [] : S.data.plan.filter(x => isRun(x) && !x.done && !Number(x.doneQ) && x.date >= t && same(x.text.match(RX)[2], name)), shared: [] }; old = on.only; sh = on.shared;
+      const rep = el.querySelector('[data-rep]'), od = new Set(old.map(x => x.date)).size; rep.hidden = !(old.length && may()); if (old.length) rep.querySelector('span').textContent = `Replace the ${pl(od, 'day')} already planned`;
+      const wr = el.querySelector('[data-warn]'), all = old.concat(sh), sd = new Set(sh.map(x => x.date)).size; wr.hidden = !all.length;
+      if (all.length) { const end = all.reduce((m, x) => x.date > m ? x.date : m, ''), av = old.length ? Math.round(old.reduce((a, x) => a + qCount(x.text), 0) / old.length) : 0; wr.innerHTML = `<b>${esc(name)} is already in the plan</b><span>${old.length ? `${pl(od, 'day')} until ${fmtShort(end)}, about ${av} a day. ${!rep.hidden && F('rep').checked ? 'Saving replaces those days.' : 'Saving adds on top of them.'}` : ''}${sh.length ? ` ${old.length ? 'It is also' : 'It is'} part of a mixed block on ${pl(sd, 'day')}, and that block stays.` : ''}</span>`; }
       const res = spread(o); plan = res.out || null; el.querySelector('[data-save]').disabled = !plan || !name;
       if (!plan) { O.innerHTML = `<span class="muted">${F('total').value ? esc(res.err) : 'Type the numbers and it works out the rest.'}</span>`; return; }
       const a = plan[0], z = plan[plan.length - 1], top = Math.max(...plan.map(x => x.q)), low = Math.min(...plan.map(x => x.q)), not = new Set((R ? R.open : rep.hidden || !F('rep').checked ? [] : old).map(x => x.id));
       const L = plan.map(x => ({ d: x.date, was: loadOn(x.date, not), q: x.q })), mx = L.reduce((m, x) => x.was + x.q > m.was + m.q ? x : m), warn = [];
       if (exam && z.date >= exam) { const ds = []; for (let d = o.start; d < exam; d = addDays(d, 1)) if (st.days.includes(dow(d)) && !o.skip.has(d)) ds.push(d); const need = ds.length ? Math.ceil(total / ds.length) : 0; warn.push(`Ends after the exam (${fmtShort(exam)}).` + (need && need <= 200 ? ` <button type="button" class="linkbtn" data-g="need" data-n="${need}">Do ${need} a day instead</button>` : ' There is no room for all of it.')); }
-      if (old.length && !nm()) warn.push(`${esc(name)} is already in your plan on ${pl(od, 'day')}. This adds to it.`);
       O.innerHTML = `<b>${st.mode === 'day' ? `${pl(plan.length, 'day')}, done ${fmtDay(z.date)}` : `${low === top ? top : low + ' to ' + top} a day for ${pl(plan.length, 'day')}`}</b><span>${fmtShort(a.date)} to ${fmtShort(z.date)}${st.mode === 'day' && z.q !== a.q ? `, last day ${z.q}` : ''}.${mx.was ? ` Busiest day: ${fmtDay(mx.d)}, about ${mx.was} already there + ${mx.q} = ${mx.was + mx.q}.` : ''}</span>${warn.map(w => `<span class="gdr">${w}</span>`).join('')}`;
     };
     const mode = m => { st.mode = m; el.querySelectorAll('[data-for]').forEach(x => { x.hidden = x.dataset.for !== m; }); el.querySelectorAll('.gds button').forEach(b => b.setAttribute('aria-pressed', b.dataset.g === m)); draw(); };
@@ -2470,7 +2480,7 @@ html.v28 .today-card{padding:16px 14px 6px}html.v28 .sday .dn{width:38px;height:
     f.addEventListener('submit', async e => {
       e.preventDefault(); draw(); if (!plan) return; const b = el.querySelector('[data-save]'), name = R ? R.name : clean(F('name').value), left = Math.round(+F('total').value); if (!name) return; b.disabled = true; b.textContent = 'Adding…';
       try {
-        const r = await send({ run: R ? R.id : undefined, items: toItems(plan, name, R ? R.done : 0, R ? R.done + left : left), remove: R ? R.open.map(x => x.id) : nm() && F('rep').checked ? old.map(x => x.id) : [], settle: R ? settleOf(R) : [] });
+        const r = await send({ run: R ? R.id : undefined, items: toItems(plan, name, R ? R.done : 0, R ? R.done + left : left), remove: R ? R.open.map(x => x.id) : may() && F('rep').checked ? old.map(x => x.id) : [], settle: R ? settleOf(R) : [] });
         const v = trkLoad(), s = v.src.find(s => same(s.n, name)); let ch = false;
         if (!s) { v.src.push({ id: trkId(), n: name, total: left, left }); ch = true; } else if (trkNum(s.left) !== left) { s.left = left; s.total = Math.max(trkNum(s.total), left); ch = true; }
         S.weekStart = S.weekStart || mondayOf(today()); if (ch) trkSave(v); took(r); close(); SND.play('save'); toast(R ? 'Goal updated' : `${name}: ${pl(plan.length, 'day')} added`);
@@ -2478,7 +2488,7 @@ html.v28 .today-card{padding:16px 14px 6px}html.v28 .sday .dn{width:38px;height:
     });
     draw(); setTimeout(() => (R ? F('per') : pre.name ? F('per') : F('name')).focus(), 60);
   }
-  window.openGoal = openGoal;
+  window.openGoal = openGoal; window.GP = { RX, isRun, clean, same, pl, nm, may, send, took, runs, testDays, planned };
 
   /* missed days: same number a day, moved on from today */
   async function catchUpGoal(id, b) {
@@ -2497,15 +2507,14 @@ html.v28 .today-card{padding:16px 14px 6px}html.v28 .sday .dn{width:38px;height:
     const r = _trkMountV29(); const pane = document.getElementById('pane'); document.querySelectorAll('.goals').forEach(x => x.remove());
     if (!pane || !S.data || !(nm() ? S.admin.stab === 'plan' : S.tab === 'home')) return r;
     const tc = pane.querySelector('.today-card'), tk = pane.querySelector('.card.trk'); (tc || tk) ? (tc || tk).insertAdjacentHTML('afterend', goalCard()) : pane.insertAdjacentHTML('afterbegin', goalCard());
-    const on = runs().filter(r => r.open.length).map(r => clean(r.name).toLowerCase());
-    if (tk) trkLoad().src.forEach(s => { if (!(trkNum(s.left) > 0) || on.includes(clean(s.n).toLowerCase())) return; const row = tk.querySelector(`[data-tid="${CSS.escape(s.id)}"] .tnum`); if (row) row.insertAdjacentHTML('afterend', `<button class="linkbtn small" data-goal="src" data-id="${esc(s.id)}">Plan it</button>`); });
+    if (tk) trkLoad().src.forEach(s => { if (!(trkNum(s.left) > 0)) return; const w = planned(s), on = w.only.length + w.shared.length; const row = tk.querySelector(`[data-tid="${CSS.escape(s.id)}"] .tnum`); if (row) row.insertAdjacentHTML('afterend', `<button class="linkbtn small" data-goal="src" data-id="${esc(s.id)}"${on ? ` title="Already planned on ${new Set(w.only.concat(w.shared).map(x => x.date)).size} days"` : ''}>${on ? 'Edit plan' : 'Plan it'}</button>`); });
     S._qsAsked = S._qsAsked || {}; S.data.plan.forEach(x => { if (isRun(x) && /review/i.test(x.text)) S._qsAsked[x.id] = 1; });   // reviewing is not a block: no score question
     return r;
   };
   const _trkRefreshV29 = trkRefresh; trkRefresh = function () { const r = _trkRefreshV29.apply(this, arguments); trkMount(); return r; };
   const _srcForV29 = trkSourcesFor; trkSourcesFor = function (text, src) { const m = String(text || '').match(RX); if (!m) return _srcForV29(text, src); const s = src.find(s => same(s.n, m[2])); return s ? [s] : []; };
   window.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-goal]'); if (!b) return; e.preventDefault(); e.stopPropagation(); const g = b.dataset.goal, id = b.dataset.id;
-    if (g === 'new') openGoal(); if (g === 'ed') openGoal({ run: id }); if (g === 'up') catchUpGoal(id, b); if (g === 'src') { const s = trkLoad().src.find(s => s.id === id); openGoal({ name: clean(s.n), left: trkNum(s.left) }); } }, true);
+    if (g === 'new') openGoal(); if (g === 'ed') openGoal({ run: id }); if (g === 'up') catchUpGoal(id, b); if (g === 'src') { const s = trkLoad().src.find(s => s.id === id), r = runs().find(r => r.open.length && same(r.name, s.n)); if (r) openGoal({ run: r.id }); else openGoal({ name: clean(s.n), left: trkNum(s.left) }); } }, true);
 
   document.head.insertAdjacentHTML('beforeend', `<style>
 .goals{margin:0 0 14px}.goals.card h2{margin:0 0 4px;font-size:17px}.goal{padding:10px 0;border-top:1px solid var(--line)}.goal .trkbar{margin:6px 0}.gr{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}.gr .linkbtn{margin-left:12px;padding:6px 0}.gdr{color:#b45309}.dark .gdr{color:#f5b963}
@@ -2513,9 +2522,646 @@ html.v28 .today-card{padding:16px 14px 6px}html.v28 .sday .dn{width:38px;height:
 .gdb label.f{display:block;font-size:13.5px;font-weight:500}.gdb label.f input{width:100%;margin-top:5px;font-size:16px;min-height:44px}.gd2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .gdc,.gdw{display:flex;flex-wrap:wrap;gap:6px}.gdc button,.gdw button{border:1px solid var(--line);background:none;color:inherit;border-radius:10px;min-height:38px;padding:0 10px;font:500 13.5px var(--font);cursor:pointer}.gdw button{flex:1;padding:0}.gdw button[aria-pressed=true]{background:var(--ink);color:var(--bg,#fff);border-color:var(--ink)}
 .gds{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;border-radius:12px;background:var(--fill,#f3f4f8)}.gds button{border:0;background:none;color:inherit;min-height:40px;border-radius:9px;font:500 14px var(--font);cursor:pointer}.gds button[aria-pressed=true]{background:var(--surface,#fff);box-shadow:0 1px 3px rgba(0,0,0,.14);font-weight:600}
-.gdk{display:flex;gap:9px;align-items:center;font-size:14px;cursor:pointer}.gdk input{width:18px;height:18px;flex:none}.gdo{display:grid;gap:4px;border-top:1px solid var(--line);padding-top:14px;font-size:14px;min-height:76px}.gdo b{font-size:20px;letter-spacing:-.02em}.gdf{display:flex;gap:8px;justify-content:flex-end}.gdf .primary{flex:1}
+.gdy{display:grid;gap:2px;font-size:14px;padding:11px 13px;border-radius:12px;background:#fff6e6;color:#7a4300}.dark .gdy{background:#33260f;color:#f7cf8f}.gdk{display:flex;gap:9px;align-items:center;font-size:14px;cursor:pointer}.gdk input{width:18px;height:18px;flex:none}.gdo{display:grid;gap:4px;border-top:1px solid var(--line);padding-top:14px;font-size:14px;min-height:76px}.gdo b{font-size:20px;letter-spacing:-.02em}.gdf{display:flex;gap:8px;justify-content:flex-end}.gdf .primary{flex:1}
 </style>`);
   if (S.data) try { trkMount(); } catch (e) { console.error('v29', e); }
+}
+/* =====================================================================
+   v30: "Change plan" tab (day off, days away, lighter days, catch up, even out, swap) with a preview before saving,
+        edit + remove on every plan item, and undo
+   ===================================================================== */
+{
+  const { RX, isRun, pl, nm, may, send, took, testDays } = GP, fd = fmtDay, fs = fmtShort, dw = d => parseIso(d).getDay();
+  IC.trash = '<path d="M4.500 7h15M9.500 7V4.500h5V7M6.500 7l.8 12.500h9.400L17.500 7M10 10.500v6M14 10.500v6"/>';
+  IC.spark = '<path d="M4 7h10M4 17h6M18 7h2M14 17h6"/><circle cx="16" cy="7" r="2"/><circle cx="12" cy="17" r="2"/>';
+  ST_TABS.push(['change', 'spark', 'Change plan']);
+
+  /* ---------- the rules. Everything works on a copy, so it can be shown first ---------- */
+  const NUM = /(^|[^\d.:\/])(\d{1,3})(\s*[-–]\s*(\d{1,3}))?(?!\s*(?:am|pm|:|\d|%))/i;
+  const setN = (t, n) => t.replace(NUM, (m, a, x, r, y) => a + n + (y ? '-' + (n + Math.max(0, y - x)) : ''));
+  const key = x => isRun(x) ? x.id.slice(0, 8) : /\b\d+ of \d+\b/.test(x.text) ? x.text : x.type + x.text.toLowerCase().replace(/\d+/g, '#').replace(/#\s*[-–]\s*#/g, '#');
+  const cap = t => t.charAt(0).toUpperCase() + t.slice(1), label = t => { const m = t.match(RX); return m ? m[2] : cap( itemSplit(t)[0].replace(/\b\d{1,3}(\s*[-–]\s*\d{1,3})?\s*Qs\b/i, '').replace(/\s+/g, ' ').trim()); };
+  const free = x => !x.done && x.type !== 'Session' && x.type !== 'Exam' && !x.eventId, rem = x => x.type === 'Qbank' ? Math.max(0, qCount(x.text) - (Number(x.doneQ) || 0)) : 0;
+
+  function world() {
+    const t = today(), ex = S.data.student.examDate || '', W = { rows: S.data.plan.map(x => ({ ...x })), gone: new Set(), set: new Set(), notes: [], lost: 0 };
+    W.live = () => W.rows.filter(x => !W.gone.has(x.id) && !W.set.has(x.id));
+    W.load = d => W.live().filter(x => x.date === d && !x.done).reduce((a, x) => a + rem(x), 0);
+    const tests = testDays();
+    // days that can take more: they already have work on them, and they are not test days
+    W.days = (n, not) => [...new Set(W.rows.filter(x => free(x) && x.date >= t && !(ex && x.date >= ex) && !tests.has(x.date) && !(not && not.has(x.date))).map(x => x.date))].sort().slice(0, n);
+    return W;
+  }
+  /* pours questions onto the lightest days that already have the same thing */
+  function pour(W, k, q, days) {
+    const L = {}, at = {}; days.forEach(d => { L[d] = W.load(d); const r = W.live().find(x => x.date === d && free(x) && !Number(x.doneQ) && key(x) === k); if (r) at[d] = r; });
+    const D = days.filter(d => at[d]); while (q > 0 && D.length) { const ok = D.filter(d => qCount(at[d].text) < 195); if (!ok.length) break; const d = ok.reduce((m, x) => L[x] < L[m] ? x : m), c = Math.min(5, q); at[d].text = setN(at[d].text, qCount(at[d].text) + c); L[d] += c; q -= c; }
+    return q;
+  }
+  function clear(W, rows, days) {
+    rows.forEach(x => {
+      if (x.type === 'Qbank' && qCount(x.text)) {
+        const q = rem(x), k = key(x), left = pour(W, k, q, days.filter(d => d !== x.date));
+        if (left === q) { if (!days.length) return void W.lost++; if (Number(x.doneQ) > 0) return void W.lost++; x.date = days.reduce((m, d) => W.load(d) < W.load(m) ? d : m); return; }
+        if (left > 0 && !Number(x.doneQ)) { x.text = setN(x.text, left); x.date = days[days.length - 1]; return; }
+        if (Number(x.doneQ) > 0) { x.text = setN(x.text, Number(x.doneQ)); W.set.add(x.id); } else W.gone.add(x.id);
+      } else if (W.live().some(y => y !== x && free(y) && y.date >= today() && y.date !== x.date && key(y) === key(x))) W.gone.add(x.id);   // a daily reminder: the other days have it
+      else if (days.length) x.date = days.find(d => d > x.date) || days[0]; else W.lost++;
+    });
+  }
+  const span = (a, b) => { const o = []; for (let d = a; d <= b && o.length < 120; d = addDays(d, 1)) o.push(d); return o; };
+  const fixed = (W, set) => { const k = W.rows.filter(x => set.has(x.date) && !x.done && (x.type === 'Session' || x.type === 'Exam')); if (k.length) W.notes.push(`${k.map(x => esc(label(x.text)) + ' on ' + fs(x.date)).slice(0, 3).join(', ')} stay${k.length === 1 ? 's' : ''} where ${k.length === 1 ? 'it is' : 'they are'}.`); };
+
+  const DO = {
+    catch(W, a) { const t = today(), rows = W.rows.filter(x => free(x) && x.date < t).sort(byDate), q = rows.reduce((s, x) => s + rem(x), 0), D = W.days(+a.win || 7); clear(W, rows, D); return rows.length ? `${q ? pl(q, 'missed question') : pl(rows.length, 'missed item')} shared over ${pl(D.length, 'day')}` : ''; },
+    off(W, a) { const b = a.to && a.to > a.from ? a.to : a.from, set = new Set(span(a.from, b)); if (!a.from || a.from < today()) return ''; const rows = W.rows.filter(x => free(x) && set.has(x.date)).sort(byDate), q = rows.reduce((s, x) => s + rem(x), 0), D = W.days(400, set), i = D.filter(d => d < a.from).length, win = Math.max(+a.win || 7, set.size); fixed(W, set); clear(W, rows, D.slice(Math.max(0, i - Math.floor(win / 3)), i).concat(D.slice(i, i + win)).slice(0, win + 2)); return rows.length ? (b > a.from ? `${fs(a.from)} to ${fs(b)} off` : `${fd(a.from)} off`) + (q ? `, ${pl(q, 'question')} shared over the days around it` : '') : ''; },
+    light(W, a) { const b = a.to && a.to > a.from ? a.to : a.from, set = new Set(span(a.from, b)); if (!a.from || a.from < today()) return ''; let q = 0; const D = W.days(400, set), i = D.filter(d => d < a.from).length, T = D.slice(i, i + (+a.win || 7)); W.rows.filter(x => free(x) && set.has(x.date) && x.type === 'Qbank' && !Number(x.doneQ)).forEach(x => { const n = qCount(x.text), c = Math.min(n - 1, Math.round(n * (+a.cut || .5))); if (c < 1) return; const l = pour(W, key(x), c, T); x.text = setN(x.text, n - c + l); q += c - l; }); return q ? `${b > a.from ? fs(a.from) + ' to ' + fs(b) : fd(a.from)} lighter by ${pl(q, 'question')}` : ''; },
+    even(W, a) { const D = W.days(+a.win || 14); let n = 0; for (let i = 0; i < 400; i++) { const s = D.map(d => [W.load(d), d]).sort((x, y) => y[0] - x[0]); let ok = false; out: for (const [h, hd] of s) for (let j = s.length - 1; j >= 0; j--) { const [l, ld] = s[j]; if (h - l < 10) break; const at = d => W.live().filter(x => x.date === d && free(x) && x.type === 'Qbank' && !Number(x.doneQ)); const r = at(hd).filter(x => qCount(x.text) > 9).sort((x, y) => qCount(y.text) - qCount(x.text)).find(x => at(ld).some(y => key(y) === key(x) && qCount(y.text) < 195)); if (!r) continue; const y = at(ld).find(y => key(y) === key(r)); r.text = setN(r.text, qCount(r.text) - 5); y.text = setN(y.text, qCount(y.text) + 5); n += 5; ok = true; break out; } if (!ok) break; } return n ? `${pl(n, 'question')} moved from busy days to light ones` : ''; },
+    swap(W, a) { if (!a.from || !a.to || a.from === a.to || a.from < today() || a.to < today()) return ''; let t = 0, n = 0; W.rows.forEach(x => { if (x.done || x.type === 'Session' || x.eventId || Number(x.doneQ)) return; if (x.date === a.from) { x.date = a.to; n++; } else if (x.date === a.to) { x.date = a.from; n++; } else return; if (x.type === 'Exam') t = 1; }); if (t) W.notes.push('A practice test moves with its day. Its review days stay where they are.'); return n ? `${fd(a.from)} and ${fd(a.to)} swapped` : ''; }
+  };
+  /* goals carry "41–60 of 160": number them again after any change, and keep their total unless questions were dropped on purpose */
+  function renumber(W) {
+    const by = {}; W.rows.filter(x => isRun(x) && !W.gone.has(x.id)).forEach(x => (by[x.id.slice(0, 8)] = by[x.id.slice(0, 8)] || []).push(x));
+    Object.values(by).forEach(L => { const was = L.some(x => { const o = findItem(x.id); return o.text !== x.text || o.date !== x.date; }) || [...W.gone].some(id => id.startsWith(L[0].id.slice(0, 8))); if (!was) return; const q = x => +x.text.match(RX)[1], dn = x => x.done || W.set.has(x.id);
+      let a = L.filter(dn).reduce((s, x) => s + (Number(x.doneQ) || q(x)), 0); const open = L.filter(x => !dn(x)).sort(byDate), total = a + open.reduce((s, x) => s + q(x), 0); open.forEach(x => { const n = q(x); x.text = `${n} Qs · ${x.text.match(RX)[2]} (${a + 1}–${a + n} of ${total})`; a += n; }); });
+  }
+  function diff(W) {
+    renumber(W); const c = { set: [], remove: [...W.gone], settle: [] }, inv = { set: [], restore: [...W.gone], reopen: [] };
+    W.rows.forEach(x => { if (W.gone.has(x.id)) return; const o = findItem(x.id); if (W.set.has(x.id)) { c.settle.push({ id: x.id, text: x.text }); inv.reopen.push({ id: x.id, text: o.text }); return; } const u = { id: x.id }, b = { id: x.id }; if (o.date !== x.date) { u.date = x.date; b.date = o.date; b.movedFrom = o.movedFrom || ''; } if (o.text !== x.text) { u.text = x.text; b.text = o.text; } if (o.type !== x.type) { u.type = x.type; b.type = o.type; } if (Object.keys(u).length > 1) { c.set.push(u); inv.set.push(b); } });
+    return { c, inv, n: c.set.length + c.remove.length + c.settle.length };
+  }
+
+  /* ---------- saving, log, undo ---------- */
+  const UK = () => 'sp:undo:' + (nm() ? 'a' + S.admin.sid : AUTH.s), undos = () => store.get(UK()) || [];
+  function note(x) { const v = trkLoad(); v.log = (v.log || []).concat({ t: Date.now(), w: nm() ? 'a' : 's', x: String(x).slice(0, 140) }).slice(-25); trkSave(v); }
+  async function save(W, what) {
+    if (typeof isDemoMode === 'function' && isDemoMode()) return demoToast();
+    const d = diff(W); if (!d.n) return toast('Nothing to change');
+    const r = await send({ change: d.c }); store.set(UK(), undos().concat({ t: Date.now(), what, inv: d.inv }).slice(-10)); S.cp = null; took(r); note(what); rerender(); SND.play('save'); snack(what);
+  }
+  async function undo() {
+    const L = undos(), u = L[L.length - 1]; if (!u) return; const r = await send({ change: u.inv }); store.set(UK(), L.slice(0, -1)); took(r); note('Undone: ' + u.what); rerender(); toast('Undone'); const k = document.querySelector('.snk'); if (k) k.remove();
+  }
+  function snack(t) { document.querySelectorAll('.snk').forEach(x => x.remove()); const k = document.createElement('div'); k.className = 'snk'; k.setAttribute('role', 'status'); k.innerHTML = `<span>${esc(t)}</span><button data-cp="undo">Undo</button>`; document.body.appendChild(k); setTimeout(() => k.remove(), 9000); }
+  const guard = async (b, f) => { if (b) b.disabled = true; try { await f(); return true; } catch (e) { toast(e.message || 'Not saved'); if (b) b.disabled = false; } };
+
+  /* ---------- the tab ---------- */
+  const seg = (k, opts, v) => `<div class="gds cps">${opts.map(([a, b]) => `<button type="button" data-cp="arg" data-k="${k}" data-v="${a}" aria-pressed="${String(a) === String(v)}">${b}</button>`).join('')}</div>`, din = (k, l, v, min) => `<label class="f">${l}<input type="date" data-cpa="${k}" value="${v || ''}" min="${min || today()}"></label>`;
+  const WIN = [[3, '3 days'], [7, '1 week'], [14, '2 weeks']];
+  const TOOL = {
+    catch: ['refresh', 'Catch up', 'Share what you missed over the next days', a => `<div><span class="small muted">Share it over</span>${seg('win', WIN.concat([[90, 'Until the exam']]), a.win)}</div>`, { win: 7 }],
+    off: ['calendar', 'Day off', 'Free a day, or a whole trip', a => `<div class="gd2">${din('from', 'Day', a.from)}${din('to', 'Until (for a trip)', a.to, a.from)}</div><div><span class="small muted">Share the questions over</span>${seg('win', WIN, a.win)}</div>`, { win: 7 }],
+    light: ['bulb', 'Lighter day', 'Fewer questions on a hard day', a => `<div class="gd2">${din('from', 'Day', a.from)}${din('to', 'Until', a.to, a.from)}</div><div>${seg('cut', [[.25, 'A quarter less'], [.5, 'Half'], [.75, 'Only a few']], a.cut)}</div>`, { win: 7, cut: .5 }],
+    even: ['chart', 'Even it out', 'No more 90 one day and 20 the next', a => `<div><span class="small muted">Look at the next</span>${seg('win', [[7, '1 week'], [14, '2 weeks'], [21, '3 weeks']], a.win)}</div>`, { win: 14 }],
+    swap: ['layers', 'Swap two days', 'Everything on them changes places', a => `<div class="gd2">${din('from', 'This day', a.from)}${din('to', 'With this day', a.to)}</div>`, {}]
+  };
+  function run() { const p = S.cp; if (!p || !p.tool) return null; const W = world(), what = DO[p.tool](W, p.a); if (!what) return null; const d = diff(W); return d.n ? { W, what, d } : null; }
+  const late = () => S.data.plan.filter(x => free(x) && x.date < today());
+  function chart(res) {
+    const t = today(), ex = S.data.student.examDate, D = span(t, addDays(t, 20)), B = world(), now = D.map(d => B.load(d)), aft = res ? D.map(d => res.W.load(d)) : now, mx = Math.max(40, ...now, ...aft);
+    return `<div class="cpc" style="--n:${D.length}">${D.map((d, i) => { const its = (res ? res.W.live() : B.live()).filter(x => x.date === d), te = its.find(x => x.type === 'Exam'), e = d === ex, ch = res && aft[i] !== now[i]; return `<button data-cp="day" data-d="${d}" class="${[d === (S.cp || {}).day ? 'sel' : '', ch ? 'ch' : '', te || e ? 'te' : ''].join(' ')}" aria-label="${fd(d)}: ${te ? esc(label(te.text)) : aft[i] + ' questions'}"><span class="v">${te || e ? '' : aft[i] || '–'}</span><span class="b">${res && now[i] > aft[i] ? `<i class="old" style="height:${now[i] / mx * 100}%"></i>` : ''}<i style="height:${te || e ? 100 : aft[i] / mx * 100}%">${te || e ? `<em>${esc(e ? 'Exam' : label(te.text).replace(/\s*\(.*/, ''))}</em>` : ''}</i></span><span class="d">${parseIso(d).toLocaleDateString(void 0, { weekday: 'narrow' })}<br>${+d.slice(8)}</span></button>`; }).join('')}</div>`;
+  }
+  function dayBox(d) {
+    const L = S.data.plan.filter(x => x.date === d).sort(byOrder), q = L.reduce((a, x) => a + (x.done ? 0 : rem(x)), 0);
+    return `<div class="cpd"><div class="gr"><b>${fd(d)}</b><span class="small muted">${q ? pl(q, 'question') : L.length ? pl(L.length, 'item') : 'Nothing planned'}</span></div>${L.map(x => `<div class="cpi"><span class="${x.done ? 'muted' : ''}">${x.done ? '✓ ' : ''}${esc(itemSplit(x.text)[0])}</span>${free(x) ? btns(x) : ''}</div>`).join('')}
+      <div class="row" style="gap:8px;margin-top:10px"><button class="btn" data-cp="go" data-t="off" data-d="${d}">Day off</button><button class="btn" data-cp="go" data-t="light" data-d="${d}">Lighter</button><button class="btn" data-cp="go" data-t="swap" data-d="${d}">Swap it</button></div></div>`;
+  }
+  const btns = x => `<span class="cpb"><button class="iconbtn" data-cp="edit" data-id="${esc(x.id)}" title="Edit" aria-label="Edit ${esc(label(x.text))}">${ic('edit2', 'sm')}</button><button class="iconbtn" data-cp="rm" data-id="${esc(x.id)}" title="Remove" aria-label="Remove ${esc(label(x.text))}">${ic('trash', 'sm')}</button></span>`;
+  function series() {
+    const t = today(), by = {}; S.data.plan.filter(x => free(x) && x.date >= t).sort(byDate).forEach(x => { const k = key(x); (by[k] = by[k] || []).push(x); });
+    return Object.values(by).map(L => ({ L, name: label(L[0].text), q: L.reduce((a, x) => a + rem(x), 0) })).filter(s => s.q || s.L.length > 2).sort((a, b) => b.q - a.q || b.L.length - a.L.length).slice(0, 14);
+  }
+  function tabHtml() {
+    if (!may()) return `<div class="card"><h2>Change plan</h2><p class="muted" style="margin:6px 0 0">Dr. Karim makes the changes to your plan. Send him a message and tell him what you need.</p></div>`;
+    const p = S.cp = S.cp || {}, res = run(), T = p.tool && TOOL[p.tool], n = late().length, D = span(today(), addDays(today(), 20)), top = res ? D.map(d => [res.W.load(d), d]).sort((a, b) => b[0] - a[0])[0] : null, u = undos(), log = (trkLoad().log || []).slice().reverse();
+    return `<div class="card cpk"><div class="gr"><h2>Next 3 weeks</h2><span class="small muted">${res ? 'This is how it would look' : 'Questions a day. Tap a day to change it'}</span></div>${chart(res)}
+      ${T ? `<div class="cpt"><div class="gr"><b>${T[1]}</b><button class="iconbtn" data-cp="close" aria-label="Close">✕</button></div>${T[3](p.a)}<div class="cpr" aria-live="polite">${res ? `<b>${esc(res.what)}</b><span>${top[0] ? `Busiest day then: ${fd(top[1])}, ${top[0]} questions.` : ''} ${res.W.notes.join(' ')}${res.W.lost ? ` ${pl(res.W.lost, 'item')} had no day to go to and stay.` : ''}</span>` : `<span class="muted">${p.tool === 'catch' ? 'Nothing is missed. You are up to date.' : p.tool === 'even' ? 'These days are already even.' : p.a.from && (p.tool !== 'swap' || p.a.to) ? 'Nothing to change there.' : 'Pick the day' + (p.tool === 'swap' ? 's' : '') + ' and you will see it above first.'}</span>`}</div><div class="gdf"><button class="btn" data-cp="close">Cancel</button><button class="btn primary" data-cp="save" ${res ? '' : 'disabled'}>Save it</button></div></div>`
+        : p.day ? dayBox(p.day) : ''}</div>
+      ${T ? '' : `<div class="cpg">${Object.keys(TOOL).map(k => `<button data-cp="tool" data-t="${k}" class="${k === 'catch' && n ? 'hot' : ''}">${ic(TOOL[k][0])}<b>${TOOL[k][1]}${k === 'catch' && n ? ` · ${n}` : ''}</b><span>${TOOL[k][2]}</span></button>`).join('')}<button data-goal="new">${ic('list')}<b>Add questions</b><span>So many a day, or by a date</span></button></div>`}
+      <div class="card"><h2>What is in the plan</h2>${series().map(({ L, name, q }) => `<div class="cpi"><span class="grow"><b>${esc(name)}</b><br><span class="small muted">${pl(L.length, 'day')} until ${fs(L[L.length - 1].date)}${q ? ` · ${q.toLocaleString()} questions, about ${Math.round(q / L.length)} a day` : ''}</span></span>${btns(L[0])}</div>`).join('') || '<p class="muted">Nothing planned from today on.</p>'}</div>
+      ${u.length || log.length ? `<div class="card"><div class="gr"><h2>Changes made</h2>${u.length ? `<button class="btn" data-cp="undo">Undo the last one</button>` : ''}</div>${log.slice(0, 8).map(l => `<div class="cpi"><span class="grow">${esc(l.x)}</span><span class="small muted">${l.w === 'a' ? 'Dr. Karim' : nm() ? esc(S.data.student.name.split(' ')[0]) : 'You'} · ${ago(new Date(l.t).toISOString())}</span></div>`).join('')}</div>` : ''}`;
+  }
+
+  /* ---------- edit and remove one item ---------- */
+  function box(html, onok) {
+    if (typeof isDemoMode === 'function' && isDemoMode()) return demoToast(); document.querySelectorAll('.gd').forEach(x => x.remove());
+    const el = document.createElement('div'); el.className = 'fd gd'; el.innerHTML = `<form class="fdb gdb" role="dialog" aria-modal="true">${html}</form>`; document.body.appendChild(el);
+    const close = () => { el.remove(); document.removeEventListener('keydown', k, true); }, k = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } }; document.addEventListener('keydown', k, true);
+    el.addEventListener('click', e => { if (e.target === el || e.target.closest('[data-x]')) close(); }); el.querySelector('form').addEventListener('submit', async e => { e.preventDefault(); if (await guard(el.querySelector('.primary'), onok)) close(); }); return el;
+  }
+  const after = x => S.data.plan.filter(y => free(y) && !Number(y.doneQ) && y.date >= x.date && key(y) === key(x)).sort(byDate);
+  const scope = (x, L, w) => L.length > 1 ? `<div class="cpo"><label><input type="radio" name="all" value="" checked><span><b>Only on ${fd(x.date)}</b></span></label><label><input type="radio" name="all" value="1"><span><b>${w}</b><br><span class="small muted">${pl(L.length, 'day')}, ${fs(L[0].date)} to ${fs(L[L.length - 1].date)}</span></span></label></div>` : '';
+  function rm(x) {
+    const L = after(x), q = rem(x), r = isRun(x), nx = L.length > 1 && q > 0, name = label(x.text);
+    const el = box(`<div class="gdh"><b>Remove ${esc(name)}?</b><button type="button" class="iconbtn" data-x aria-label="Close">✕</button></div>${scope(x, L, 'Everywhere, from this day on') || `<p style="margin:0">It comes off ${fd(x.date)}.</p>`}${nx ? `<label class="gdk" data-keep><input type="checkbox" name="keep"${r ? ' checked' : ''}><span>Keep its ${pl(q, 'question')}: share them over the next days</span></label>` : ''}<div class="gdf"><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">Remove</button></div>`, async () => {
+      const f = el.querySelector('form').elements, all = f.all && f.all.value === '1', keep = !all && f.keep && f.keep.checked, W = world();
+      if (all) L.forEach(y => W.gone.add(y.id)); else if (keep) { const D = W.days(400, new Set([x.date])).filter(d => d >= today() && d > x.date).slice(0, 7), left = pour(W, key(x), q, D.length ? D : W.days(7, new Set([x.date]))); if (left > 0) throw new Error('The next days are full. Remove it without keeping the questions.'); const y = W.rows.find(y => y.id === x.id); if (Number(x.doneQ) > 0) { y.text = setN(y.text, Number(x.doneQ)); W.set.add(x.id); } else W.gone.add(x.id); } else if (Number(x.doneQ) > 0) throw new Error('It is already started. Keep the questions, or type 0 done first.'); else W.gone.add(x.id);
+      await save(W, all ? `${name} removed from ${fs(x.date)} on` : keep ? `${name} moved off ${fs(x.date)}` : `${name} removed on ${fs(x.date)}`);
+    });
+    if (el && nx) el.addEventListener('change', () => { const f = el.querySelector('form').elements; el.querySelector('[data-keep]').hidden = !!(f.all && f.all.value === '1'); });
+  }
+  function edit(x) {
+    const L = after(x), n = x.type === 'Qbank' ? qCount(x.text) : 0, r = isRun(x), name = label(x.text);
+    const el = box(`<div class="gdh"><b>Edit ${esc(name)}</b><button type="button" class="iconbtn" data-x aria-label="Close">✕</button></div>${r ? `<button type="button" class="linkbtn small" data-x data-goal="ed" data-id="${esc(x.id.slice(0, 8))}" style="justify-self:start">Change the whole goal instead</button>` : `<label class="f">What<textarea name="text" rows="3" maxlength="480" required>${esc(x.text)}</textarea></label>`}
+      <div class="gd2">${n ? `<label class="f">Questions<input type="number" name="n" min="1" max="200" inputmode="numeric" value="${n}" required></label>` : ''}<label class="f" data-date>Day<input type="date" name="date" value="${x.date}" min="${x.date < today() ? x.date : today()}" required></label></div>${r ? '' : scope(x, L, 'Every day from here on')}<div class="gdf"><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">Save</button></div>`, async () => {
+      const f = el.querySelector('form').elements, all = f.all && f.all.value === '1', W = world(), n2 = n ? Math.round(+f.n.value) : 0, y = W.rows.find(y => y.id === x.id), txt = r ? x.text : f.text.value.trim();
+      if (r) { let dq = n - n2; const rest = L.filter(z => z.id !== x.id); if (dq > 0) { const l = pour(W, key(x), dq, [...new Set(rest.map(z => z.date))]); dq = l; y.text = setN(y.text, n2 + l); } else if (dq < 0) { let need = -dq; for (const z of rest.slice().reverse()) { if (!need) break; const w = W.rows.find(q => q.id === z.id), h = qCount(w.text), c = Math.min(h, need); need -= c; if (c === h) W.gone.add(w.id); else w.text = setN(w.text, h - c); } y.text = setN(y.text, n2 - need); } y.date = f.date.value; }
+      else if (all) L.forEach(z => { const w = W.rows.find(q => q.id === z.id), own = qCount(z.text), base = txt !== x.text ? txt : w.text; w.text = n ? setN(base, n2 !== n ? n2 : txt !== x.text && qCount(txt) !== n ? qCount(txt) : own) : base; });
+      else { y.text = n && n2 !== n ? setN(txt, n2) : txt; y.date = f.date.value; }
+      await save(W, `${name} changed${all ? ' from ' + fs(x.date) + ' on' : ' on ' + fs(x.date)}${n && n2 !== n ? `: ${n2} questions` : ''}${!all && f.date.value !== x.date ? `, now ${fs(f.date.value)}` : ''}`);
+    });
+    if (el) el.addEventListener('change', () => { const f = el.querySelector('form').elements; el.querySelector('[data-date]').hidden = !!(f.all && f.all.value === '1'); });
+  }
+
+  /* ---------- hooks ---------- */
+  const _itemHtmlV30 = itemHtml;
+  itemHtml = function (x, opt, sd) {
+    let h = _itemHtmlV30(x, opt, sd); if (!free(x) || !may()) return h; h = h.replace(/<button class="iconbtn" data-act="(?:editItem|delItem)"[\s\S]*?<\/button>/g, '');
+    const i = h.lastIndexOf('</div>', h.lastIndexOf('</div>') - 1); return h.includes('class="acts"') && i > 0 ? h.slice(0, i) + btns(x) + h.slice(i) : h;
+  };
+  const catchBar = () => { const n = late().length; return n && may() ? `<button class="btn cpu" data-cp="catch">${ic('refresh', 'sm')} Catch up · ${pl(n, 'missed item')}</button>` : ''; };
+  function mount() {
+    const pane = document.getElementById('pane'); if (!pane || !S.data) return; const tab = nm() ? S.admin.stab : S.tab;
+    if (nm()) { const tb = document.querySelector('.tabs'); if (tb && !tb.querySelector('[data-cp=stab]')) { const b = document.createElement('button'); b.className = (tb.querySelector('button') || {}).className || ''; b.classList.toggle('on', tab === 'change'); b.dataset.cp = 'stab'; b.textContent = 'Change plan'; tb.appendChild(b); } }
+    if (tab === 'change') { const sc = (pane.querySelector('.cpc') || {}).scrollLeft || 0; pane.innerHTML = tabHtml(); const c = pane.querySelector('.cpc'); if (c) c.scrollLeft = sc; return; }
+    if (!nm() && (tab === 'home' || tab === 'week') || nm() && tab === 'plan') { const c = catchBar(); if (c && !pane.querySelector('.cpu')) { const tc = pane.querySelector('.today-card'); tc && !nm() ? tc.insertAdjacentHTML('beforebegin', c) : pane.insertAdjacentHTML('afterbegin', c); } }
+  }
+  const _rsV30 = renderStudent; renderStudent = function () { const r = _rsV30.apply(this, arguments); try { mount(); } catch (e) { console.error('v30', e); } return r; };
+  const _raV30 = renderAdminStudent; renderAdminStudent = function () { const r = _raV30.apply(this, arguments); try { mount(); } catch (e) { console.error('v30', e); } return r; };
+  const goTab = () => { if (nm()) S.admin.stab = 'change'; else S.tab = 'change'; rerender(); scrollTo(0, 0); };
+  window.addEventListener('click', e => {
+    const old = e.target.closest && e.target.closest('[data-act="catchUp"],[data-act="keepUp"]');
+    if (old && S.data && may()) { e.preventDefault(); e.stopPropagation(); S.cp = { tool: 'catch', a: { win: old.dataset.act === 'keepUp' ? 14 : 3 } }; return goTab(); }
+    const b = e.target.closest && e.target.closest('[data-cp]'); if (!b) return; e.preventDefault(); e.stopPropagation(); const k = b.dataset.cp, p = S.cp = S.cp || {};
+    if (k === 'stab') return goTab(); if (k === 'catch') { S.cp = { tool: 'catch', a: { win: 7 } }; return goTab(); }
+    if (k === 'edit' || k === 'rm') { const x = findItem(b.dataset.id); return x && (k === 'edit' ? edit(x) : rm(x)); }
+    if (k === 'undo') return guard(b, undo);
+    if (k === 'save') { const r = run(); return r && guard(b, () => save(r.W, r.what)); }
+    if (k === 'close') { S.cp = {}; return mount(); }
+    if (k === 'day') { S.cp = p.tool && 'from' in p.a && p.tool === 'swap' && p.a.from && !p.a.to ? { ...p, a: { ...p.a, to: b.dataset.d } } : p.tool && p.tool !== 'catch' && p.tool !== 'even' ? { ...p, a: { ...p.a, from: b.dataset.d, to: '' } } : { day: p.day === b.dataset.d ? null : b.dataset.d }; return mount(); }
+    if (k === 'tool' || k === 'go') { S.cp = { tool: b.dataset.t, a: { ...TOOL[b.dataset.t][4], from: b.dataset.d || '', to: '' } }; mount(); const c = document.querySelector('.cpk'); if (c) c.scrollIntoView({ block: 'start', behavior: CALM() ? 'auto' : 'smooth' }); return; }
+    if (k === 'arg') { p.a[b.dataset.k] = b.dataset.v; return mount(); }
+  }, true);
+  document.addEventListener('change', e => { const i = e.target.closest && e.target.closest('[data-cpa]'); if (!i || !S.cp || !S.cp.a) return; e.stopPropagation(); S.cp.a[i.dataset.cpa] = i.value; mount(); }, true);
+
+  document.head.insertAdjacentHTML('beforeend', `<style>
+.cpu{margin:0 0 14px;gap:8px;border-color:#e8b46a!important;background:#fff6e6!important;color:#7a4300!important}.dark .cpu{background:#33260f!important;color:#f7cf8f!important;border-color:#6b4c17!important}
+.cpk h2,.cpk+.cpg+.card h2{margin:0;font-size:17px}.cpc{display:grid;grid-template-columns:repeat(var(--n),minmax(34px,1fr));gap:4px;overflow-x:auto;margin:16px -4px 0;padding:0 4px 4px}
+.cpc button{all:unset;box-sizing:border-box;cursor:pointer;display:grid;grid-template-rows:20px 132px auto;text-align:center;font:500 12.5px var(--font);border-radius:10px;padding:2px;color:var(--ink)}.cpc button:hover .b{background:var(--line)}.cpc button:focus-visible{outline:2px solid var(--brand)}.cpc .v{font-variant-numeric:tabular-nums}.cpc .d{color:var(--muted);line-height:1.25;padding-top:6px}
+.cpc .b{position:relative;border-radius:8px;background:var(--fill);overflow:hidden}.cpc .b i{position:absolute;inset:auto 0 0;background:var(--brand);opacity:.38;border-radius:8px;transition:height .35s cubic-bezier(.2,.8,.2,1)}.cpc .b i.old{opacity:1;background:repeating-linear-gradient(45deg,var(--cell,#d8dce6) 0 4px,transparent 4px 8px)}.cpc .ch .b i:last-child{opacity:1}.cpc .ch .v{color:var(--brand);font-weight:700}.cpc .sel .b{box-shadow:0 0 0 2px var(--ink)}.cpc .te .b i{background:var(--ink);opacity:1}.cpc em{position:absolute;left:50%;bottom:10px;transform:translateX(-50%) rotate(180deg);writing-mode:vertical-rl;font-style:normal;font-size:12px;color:var(--bg,#fff);white-space:nowrap}
+.cpt,.cpd{border-top:1px solid var(--line);margin-top:14px;padding-top:14px;display:grid;gap:12px}.cpd{gap:0}.cps{grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:1fr;margin-top:6px}.cps button{padding:0 6px;font-size:13.5px}.cpt label.f{display:block;font-size:13.5px}.cpt input{width:100%;margin-top:5px;min-height:44px;font-size:16px}.cpr{display:grid;gap:3px;font-size:14px;min-height:48px}.cpr b{font-size:17px;letter-spacing:-.01em}
+.cpg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}.cpg button{all:unset;box-sizing:border-box;cursor:pointer;display:grid;grid-template-columns:24px 1fr;gap:2px 10px;align-content:start;padding:15px;border:1px solid var(--line);border-radius:14px;background:var(--surface,#fff);transition:transform .15s,border-color .15s}.cpg button:hover{border-color:var(--ink);transform:translateY(-1px)}.cpg button:focus-visible{outline:2px solid var(--brand)}.cpg svg{grid-row:1/3;color:var(--brand)}.cpg b{font-weight:600}.cpg span{font-size:13px;color:var(--muted);line-height:1.35}.cpg .hot{border-color:#e8b46a;background:#fff6e6}.dark .cpg .hot{background:#33260f;border-color:#6b4c17}
+.cpi{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:10px 0;border-top:1px solid var(--line2,var(--line));font-size:14.5px}.cpi .grow{flex:1;min-width:0}.cpb{display:inline-flex;flex:none}.cpb .iconbtn{min-width:38px;min-height:38px;display:inline-grid;place-items:center;opacity:.75}.cpb .iconbtn:hover{opacity:1}
+.cpo{display:grid;gap:8px}.cpo label{display:flex;gap:11px;align-items:flex-start;border:1px solid var(--line);border-radius:12px;padding:12px;cursor:pointer;font-size:14.5px}.cpo label:has(:checked){border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}.cpo input{width:18px;height:18px;margin-top:2px;flex:none}.gdb textarea{width:100%;margin-top:5px;font:inherit;font-size:16px}
+.snk{position:fixed;z-index:90;left:50%;bottom:26px;transform:translateX(-50%);display:flex;align-items:center;gap:14px;max-width:min(520px,calc(100vw - 32px));padding:8px 8px 8px 16px;border-radius:13px;background:#10131a;color:#fff;font-size:14px;box-shadow:0 12px 34px rgba(0,0,0,.28)}.snk button{border:0;border-radius:9px;min-height:38px;padding:0 13px;background:#2a3040;color:#fff;font:600 14px var(--font);cursor:pointer}
+@media(max-width:860px){.snk{bottom:86px}.cpg{grid-template-columns:repeat(2,minmax(0,1fr))}.cpg button{padding:13px;grid-template-columns:1fr}.cpg svg{grid-row:auto}}
+</style>`);
+  window.CP = { world, save, pour, rem, key, btnChart: chart, box, snack, guard, undos, UK };
+  if (S.data) try { rerender(); } catch (e) { console.error('v30', e); }
+}
+const PE = (() => {
+// Planning engine: takes the form state, returns every day of the plan. No page code here.
+const DAY = 864e5;
+const ms = s => Date.parse(s + 'T00:00:00Z');
+const iso = t => new Date(t).toISOString().slice(0, 10);
+const add = (s, n) => iso(ms(s) + n * DAY);
+const diff = (a, b) => Math.round((ms(b) - ms(a)) / DAY);
+const wd = s => new Date(ms(s)).getUTCDay();
+const r5 = x => Math.round(x / 5) * 5;
+
+const STEPS = {
+  1: { n: 'Step 1', goal: '70%+',
+    sys: { Cardio: 124, Pulm: 72, Renal: 91, GI: 101, Endo: 68, Repro: 85, Neuro: 120, Psych: 77, 'Heme/Onc': 83, Immuno: 60, Micro: 108, MSK: 81, Derm: 30, Biochem: 77, Nutrition: 158, 'Gen Path + Pharm': 45, Biostat: 68, Ethics: 67 },
+    tests: [['NBME 20', 0], ['NBME 21', 0], ['NBME 22', 0], ['NBME 23', 0], ['NBME 24', 0], ['NBME 25', 0], ['NBME 26', 0], ['NBME 27', 0], ['NBME 28', 1], ['NBME 29', 1], ['NBME 30', 1], ['NBME 31', 1], ['NBME 32', 1], ['NBME 33', 1], ['NBME 34', 1], ['UWSA 1', 0], ['UWSA 2', 0], ['Free 120', 1]], q: 1500 },
+  2: { n: 'Step 2 CK', goal: '70%+',
+    sys: { Cardio: 12, Pulm: 9, GI: 11, Renal: 7, Endo: 7, 'Heme/Onc': 8, ID: 8, Neuro: 9, 'MSK + Rheum': 7, Psych: 8, OB: 8, Gyn: 5, Peds: 8, Derm: 4, Surgery: 6, Biostat: 5, 'Ethics + Safety': 6, Screening: 3 },
+    tests: [['NBME 9', 0], ['NBME 10', 0], ['NBME 11', 0], ['NBME 12', 0], ['NBME 13', 1], ['NBME 14', 1], ['NBME 15', 1], ['NBME 16', 1], ['NBME 17', 1], ['UWSA 1', 0], ['UWSA 2', 0], ['UWSA 3', 0], ['Amboss self-assessment', 0], ['Old Free 120', 0], ['Free 120', 1]], q: 2000 },
+  3: { n: 'Step 3', goal: '70%+',
+    sys: { Cardio: 12, Pulm: 9, 'GI + Nutrition': 11, Renal: 8, Endo: 8, 'Heme/Onc': 7, ID: 9, Neuro: 8, Psych: 8, OB: 6, 'Gyn + Male repro': 5, Peds: 8, 'MSK + Derm': 7, 'Biostat + Epi': 9, 'Ethics + Safety': 7 },
+    tests: [['NBME 5', 0], ['NBME 6', 1], ['NBME 7', 1], ['UWSA 1', 0], ['UWSA 2', 0], ['Free 137', 1]], q: 1200, ccs: 60 }
+};
+// style: share of the day that is "system" questions while systems are being covered
+const STYLES = {
+  sys: ['One system at a time', 1], mix: ['System + a quarter random', .75], half: ['Half system, half random', .5],
+  pair: ['One weak + one strong system, half random', .5], random: ['All random', 0]
+};
+const isFinal = n => /free ?1\d\d/i.test(n) && !/old/i.test(n);
+
+function newExam(step, date) {
+  const c = STEPS[step];
+  return { step, date, goal: c.goal, res: [{ n: 'QBank', q: c.q, how: 'sys' }], tests: c.tests.map(([n, on]) => ({ n, on: !!on })), weak: [], skip: [], ccs: c.ccs || 0 };
+}
+function newState(today, mode = '1') {
+  const st = [...mode].map(Number), e = [newExam(st[0], add(today, 63))];
+  if (st[1]) e.push(newExam(st[1], add(today, 63 + (st[1] === 2 ? 49 : 42))));
+  return { name: '', mode, exams: e, start: today, hWk: 6, hWe: 6, off: [0], min: 5, style: 'half', pace: '', save: 25, review: 1, testDay: '6', pair: false, session: '1', tmg: false, overlap: 0, rest: 2, away: [], note: '', over: { off: {}, test: {}, text: {} } };
+}
+
+function dayHours(S, d) {
+  const w = wd(d); if (S.over.off[d] === 1) return 0;
+  const a = S.away.find(a => a.from && a.to && d >= a.from && d <= a.to);
+  if (a && a.kind !== 'light' && S.over.off[d] !== 0) return 0;
+  if (S.off.includes(w) && S.over.off[d] !== 0) return 0;
+  const h = (w === 0 || w === 6) ? +S.hWe || 0 : +S.hWk || 0;
+  return a && a.kind === 'light' ? h / 2 : h;
+}
+
+function placeTests(S, ex, from, to) {
+  const out = {}, T = diff(from, to), ok = d => d >= from && d < add(to, -1) && dayHours(S, d) > 0;
+  const near = (d, span) => { for (let k = 0; k <= span; k++) for (const s of [-k, k]) if (ok(add(d, s)) && !out[add(d, s)]) return add(d, s); return null; };
+  const on = ex.tests.filter(t => t.on).map(t => t.n), fin = on.filter(isFinal).slice(-1)[0];
+  let list = on.filter(n => n !== fin), left = [];
+  const fixed = n => S.over.test[ex.step + '|' + n];
+  const auto = list.filter(n => !fixed(n));
+  let groups = auto.map(n => [n]);
+  if (S.pair) { const nb = auto.filter(n => /nbme/i.test(n)), ot = auto.filter(n => !/nbme/i.test(n)); groups = nb.map((n, i) => ot[i] ? [n, ot[i]] : [n]).concat(ot.slice(nb.length).map(n => [n])); }
+  if (fin && !fixed(fin)) { const d = T > 6 && near(add(to, -4), 1) || T > 3 && near(add(to, -3), 1); d ? out[d] = [fin] : left.push(fin); }
+  const last = T - (fin ? 8 : 6), gapMin = +S.review + 3;
+  let first = T < 21 ? Math.min(3, last) : Math.max(7, Math.round(T * .18));
+  if (last >= 1 && groups.length) {
+    if (last < first) first = last;
+    const max = Math.floor((last - first) / gapMin) + 1;
+    if (groups.length > max) left = left.concat(groups.splice(0, groups.length - max).flat());
+    const n = groups.length, gap = n > 1 ? Math.min((last - first) / (n - 1), n <= 4 ? 28 : 14) : 0;
+    groups.forEach((g, i) => {
+      let off = Math.round(last - gap * (n - 1 - i));
+      if (i === 0 && n > 2 && S.style !== 'random') off = Math.min(off, Math.max(first, Math.round(T * .3)));
+      let d = add(from, off);
+      if (S.testDay !== '' && gap >= 7) { const s = ((+S.testDay - wd(d) + 10) % 7) - 3, e = add(d, s); if (ok(e) && !out[e] && e <= add(from, last + 1)) d = e; }
+      const clash = x => Object.keys(out).some(o => Math.abs(diff(o, x)) <= +S.review);
+      let k = 0; while ((!ok(d) || clash(d)) && k++ < 6) d = add(d, -1);
+      ok(d) && !clash(d) ? out[d] = g : left.push(...g);
+    });
+  }
+  else for (const g of groups) left.push(...g);
+  for (const n of on) { const f = fixed(n); if (f && f >= from && f < to) (out[f] = out[f] || []).push(n); else if (f) left.push(n); }
+  return { at: out, left };
+}
+
+function blocksFor(S, ex, total) {
+  const all = Object.keys(STEPS[ex.step].sys).filter(n => !ex.skip.includes(n)), W = STEPS[ex.step].sys;
+  const w = n => W[n] * (ex.weak.includes(n) ? 1.25 : 1), sum = all.reduce((a, n) => a + w(n), 0) || 1;
+  const weak = all.filter(n => ex.weak.includes(n)), strong = all.filter(n => !ex.weak.includes(n)), q = n => total * w(n) / sum;
+  if (S.style === 'pair') {
+    const a = weak.length ? weak.slice() : all.filter((_, i) => i % 2 === 0), b = weak.length ? strong.slice() : all.filter((_, i) => i % 2), out = [];
+    while (a.length || b.length) { const p = [a.shift(), b.shift()].filter(Boolean); if (p.length === 1 && !a.length && b.length) p.push(b.shift()); out.push({ n: p.join(' + '), q: p.reduce((s, n) => s + q(n), 0) }); }
+    return out;
+  }
+  return weak.concat(strong).map(n => ({ n, q: q(n) }));
+}
+
+function planSeg(S, i, from, share, pre) {
+  const ex = S.exams[i], to = ex.date, D = {}, T = diff(from, to), tests = placeTests(S, ex, from, to);
+  const list = []; for (let k = 0; k < T; k++) list.push(add(from, k));
+  let rev = 0;
+  for (const d of list) {
+    const o = D[d] = { d, seg: i, kind: 'q', h: dayHours(S, d), w: 0, q: 0, sys: [], rnd: 0, inc: 0, redo: 0, again: 0, side: [], b: 0, ccs: 0, tests: [], ph: '' };
+    if (d === add(to, -1)) { o.kind = 'rest'; continue; }
+    if (tests.at[d]) { o.kind = 'test'; o.tests = tests.at[d]; rev = +S.review; continue; }
+    if (!o.h) { o.kind = 'off'; continue; }
+    if (rev > 0) { o.kind = 'review'; rev--; o.w = o.h / 2; o.revLast = rev === 0; } else o.w = o.h;
+  }
+  const study = list.map(d => D[d]).filter(o => o.w > 0), hours = study.reduce((a, o) => a + o.w, 0);
+  const pool = h => ex.res.filter(r => r.how === h).reduce((a, r) => a + (+r.q || 0), 0);
+  const sysAll = S.style === 'random' ? 0 : pool('sys'), save = sysAll ? Math.min(90, +S.save || 0) / 100 : 0;
+  // the random half of a system day comes out of the same QBank, on top of what is kept for later
+  let sysT = Math.round(sysAll * (1 - save) * STYLES[S.style][1]), rnd = pool('sys') - sysT + pool('rand'), inc = pool('inc');
+  const total = Math.max(0, sysT + rnd + inc - pre), full = sysT + rnd + inc;
+  { let p = pre, c = Math.min(p, rnd); rnd -= c; p -= c; c = Math.min(p, sysT); sysT -= c; p -= c; inc -= Math.min(p, inc); }
+  // things done alongside the main questions: so many a day, or spread to a finish date
+  let sideQ = 0; ex.res.filter(r => r.how === 'side').forEach(r => {
+    const q = Math.max(0, Math.round(+r.q || 0)); if (!q) return; let L = study; const by = r.by && r.by > from ? r.by : '';
+    if (r.from) L = L.filter(o => o.d >= r.from); if (by) L = L.filter(o => o.d <= by); const per = by ? 0 : Math.round(+r.per) || 20; let left = q;
+    L.forEach((o, k) => { const n = by ? Math.floor((k + 1) * q / L.length) - Math.floor(k * q / L.length) : Math.min(per, left); if (n > 0) { o.side.push({ n: r.n, q: n }); left -= n; sideQ += n; } });
+    r.info = { days: by ? Math.min(L.length, q) : Math.ceil((q - left) / per), per: by ? (L.length ? Math.ceil(q / L.length) : 0) : per, end: (study.filter(o => o.side.some(x => x.n === r.n)).slice(-1)[0] || {}).d || '', left };
+  });
+  const mine = hours * (1 - share), need = (total + sideQ) * S.min / 60 + (+ex.ccs || 0) / 3, use = mine ? need / mine : total ? 9 : 0;
+  // hours the other exam gets inside this one ("together")
+  let bPool = share && S.exams[1] ? Math.min(S.exams[1].res.reduce((a, r) => a + (+r.q || 0), 0), Math.round(hours * share * 60 / S.min)) : 0; const bTotal = bPool;
+  const bl = blocksFor(S, ex, sysT); let bi = 0, bLeft = bl[0] ? bl[0].q : 0;
+  let cw = 0, done = 0, cdone = 0, bdone = 0, sysLeft = sysT; const sh = STYLES[S.style][1], started = new Set();
+  // pace: his number if given; otherwise at least 40 a day, more when the date needs it. Once everything is done, incorrects.
+  const wkH = study.filter(o => o.kind === 'q' && ![0, 6].includes(wd(o.d))).map(o => o.w), fullH = Math.max(...(wkH.length ? wkH : study.map(o => o.w)), .5), base = 40 * (1 - share) / fullH;
+  const needRate = hours ? total / hours : 0, pace = +ex.pace || +S.pace || 0, rate = pace ? pace / fullH : Math.max(needRate, Math.min(base, Math.max(0, 60 * (1 - share) / S.min - (hours ? sideQ / hours : 0))));
+  const spread = !pace && rate <= needRate; let qw = 0, wrong = full * .4;   // about 40% of what was done comes back as incorrects, then a second pass
+  study.forEach((o, k) => {
+    cw += o.w; const lastDay = k === study.length - 1, f = hours ? cw / hours : 0;
+    qw += o.w; let q = lastDay && spread ? total - done : Math.min(total - done, Math.max(0, r5(rate * qw - done))); if (total - done - q < 5 && total - done - q > 0 && !(pace && q >= pace)) q = total - done; done += q; o.q = q;
+    if (done >= total && total) { const want = r5(rate * o.w) - o.side.reduce((a, x) => a + x.q, 0); if (want - q >= 5) { o.redo = Math.min(want - q, r5(wrong)); wrong -= o.redo; o.again = want - q - o.redo; } }
+    if (+ex.ccs) { const c = Math.round(ex.ccs * f) - cdone; o.ccs = c; cdone += c; }
+    if (bTotal) { const c = lastDay ? bTotal - bdone : Math.max(0, r5(bTotal * f - bdone)); o.b = c; bdone += c; }
+    let s = 0;
+    if (sysLeft > 0) { s = rnd + inc > 0 ? Math.min(sysLeft, r5(q * sh) || (sh ? Math.min(q, 5) : 0)) : Math.min(sysLeft, q); if (q - s > rnd + inc) s = Math.min(sysLeft, q - rnd - inc); }
+    sysLeft -= s; let r = q - s, c = Math.min(r, rnd); o.rnd = c; rnd -= c; r -= c; o.inc = Math.min(r, inc); inc -= o.inc;
+    while (s > 0 && bl.length) {
+      const last = bi === bl.length - 1; let t = last ? s : Math.min(s, Math.max(0, r5(bLeft)));
+      if (s - t < 10) t = s;                       // no crumbs of the next system
+      if (t >= 10 || t === s) { o.sys.push({ n: bl[bi].n, q: t, first: !started.has(bi) }); started.add(bi); s -= t; }
+      bLeft -= t; if (!last && bLeft < 8) { bi++; bLeft += bl[bi].q; }
+    }
+    if (o.kind === 'q') o.ph = o.sys.length ? 'sys' : 'rnd';
+  });
+  // sessions with the tutor
+  if (S.session === 'nbme') list.forEach(d => { if (D[d].revLast) D[d].session = true; });
+  else if (+S.session) { let next = add(from, 7 * S.session); for (const d of list) if (d >= next && D[d].h && D[d].kind !== 'test' && D[d].kind !== 'rest') { D[d].session = true; next = add(d, 7 * S.session); } }
+  const td = Object.keys(tests.at).sort(), nb = td.filter(d => !tests.at[d].every(isFinal));
+  const sysDays = study.filter(o => o.sys.length), fw = add(to, -7);
+  const phases = [], ps = sysDays.length ? sysDays[sysDays.length - 1].d : null;
+  if (ps && fw > from) phases.push({ k: 'sys', n: S.style === 'pair' ? 'Systems in pairs' : 'System by system', from, to: ps < fw ? ps : add(fw, -1) });
+  const p2 = ps ? add(ps, 1) : from, lastQ = study.filter(o => o.q).slice(-1)[0];
+  if (p2 < fw) phases.push({ k: 'rnd', n: 'Random + practice tests', from: p2, to: add(fw, -1) });
+  if (T > 0) phases.push({ k: 'fin', n: T > 7 ? 'Final week' : 'Until the exam', from: fw > from ? fw : from, to: add(to, -1) });
+  const fullDays = study.filter(o => o.kind === 'q'), med = a => a.length ? a.sort((x, y) => x - y)[a.length >> 1] : 0;
+  const we = o => [0, 6].includes(wd(o.d));
+  return {
+    ex, i, from, to, T, D, list, spare: study.reduce((a, o) => a + (o.again ? 1 : 0), 0), enough: Math.ceil(needRate * fullH / 5) * 5, unfinished: total - done, doneBy: done >= total && lastQ ? lastQ.d : null, total, full, pre, sideQ, bTotal, hours: mine, need, use, tests: tests.at, testDays: td, left: tests.left, blocks: bl, phases,
+    qDay: med(fullDays.filter(o => !we(o)).map(o => o.q + o.redo + o.again)) || med(fullDays.map(o => o.q + o.redo + o.again)), qWe: med(fullDays.filter(we).map(o => o.q + o.redo + o.again)), bDay: med(fullDays.map(o => o.b)),
+    ccsDay: med(fullDays.map(o => o.ccs)), studyDays: study.length, decide: nb.length ? nb[nb.length - 1] : null, cap: Math.floor(Math.max(0, mine - (+ex.ccs || 0) / 3) * 60 / S.min) - sideQ
+  };
+}
+
+function build(S) {
+  const segs = [], share = S.exams[1] ? Math.min(75, +S.overlap || 0) / 100 : 0;
+  segs.push(planSeg(S, 0, S.start, share, 0));
+  if (S.exams[1]) segs.push(planSeg(S, 1, add(S.exams[0].date, 1 + (+S.rest || 0)), 0, segs[0].bTotal));
+  const days = [], end = S.exams[S.exams.length - 1].date;
+  for (let d = S.start; d <= end; d = add(d, 1)) {
+    const ei = S.exams.findIndex(e => e.date === d), g = segs.find(g => g.D[d]);
+    days.push(ei >= 0 ? { d, kind: 'exam', exam: STEPS[S.exams[ei].step].n, tests: [], sys: [], seg: ei } : g ? g.D[d] : { d, kind: 'rest', gap: true, tests: [], sys: [], seg: 1 });
+  }
+  return { segs, days };
+}
+
+// Smallest exam date that makes the questions fit the hours
+function fitDate(S, i) {
+  const c = JSON.parse(JSON.stringify(S)), base = c.exams.map(e => e.date);
+  for (let k = 1; k <= 240; k++) {
+    c.exams.forEach((e, j) => { if (j >= i) e.date = add(base[j], k); });
+    if (build(c).segs[i].use <= 1) return add(base[i], k);
+  }
+  return null;
+}
+
+return { build, newState, newExam, fitDate, add, diff, STEPS, STYLES, wd };
+})();
+/* =====================================================================
+   v31: add a student and make the plan on one page (also the Plan builder tab): exam "within N months" or a date, Step 1 then Step 2
+   ===================================================================== */
+{
+  const { pl } = GP, { STEPS, STYLES } = PE, fs = fmtShort, fd = fmtDay, num = x => (+x).toLocaleString('en-US');
+  const MODE = [['1', 'Step 1'], ['2', 'Step 2'], ['3', 'Step 3'], ['12', 'Step 1, then Step 2'], ['23', 'Step 2, then Step 3']], IN1 = [[2, '2 months'], [3, '3 months'], [4, '4 months'], [6, '6 months'], [9, '9 months'], [12, '1 year']], IN2 = [[1.5, '6 weeks'], [2, '2 months'], [3, '3 months'], [4, '4 months'], [6, '6 months']];
+  const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], inDate = (d, m) => addDays(d, Math.round(m * 30.44)), good = d => /^\d{4}-\d\d-\d\d$/.test(d || '') && !isNaN(parseIso(d));
+  let P = null, F = null;                                             // F = the form, P = the plan it makes
+  const dates = f => { const s = f.s; s.exams.forEach((e, i) => { if (e.in) e.date = inDate(i ? s.exams[0].date : s.start, e.in); }); };
+  function blank(mode, name) { const s = PE.newState(today(), mode || '1'); s.session = '0'; s.hy = true; s.hWk = 6; s.hWe = 6; s.exams.forEach((e, i) => { e.in = i ? 3 : 6; e.res[0].n = 'Synapse QBank'; }); s.ifs = []; const f = { s, name: name || '', phone: '', note: '', move: true, step: 'talk', talk: {}, notes: [] }; dates(f); return f; }
+  function setMode(m) { const o = F.s; if (o.mode === m) return; const keep = {}; o.exams.forEach(e => keep[e.step] = e); const n = blank(m).s; n.exams = n.exams.map((e, i) => { const k = keep[e.step]; return k ? { ...k, in: k.in ? (i ? (k.in > 6 ? 3 : k.in) : k.in) : 0 } : e; }); F.s = { ...o, mode: m, exams: n.exams }; if (F.s.exams[1] && !F.s.exams[1].in && F.s.exams[1].date <= F.s.exams[0].date) F.s.exams[1].in = 3; dates(F); }
+  /* what the engine sees: a test done before is a redo, a later QBank runs from its start date to a week before the exam */
+  const tn = t => t.n + (t.done ? ' (redo)' : '');
+  function view(s) { const c = JSON.parse(JSON.stringify(s)); c.exams.forEach((e, i) => { e.tests.forEach(t => { t.n = tn(t); }); const a = i ? addDays(c.exams[0].date, 1) : c.start; e.res.forEach(r => { if (r.how === 'later') { r.how = 'side'; r.from = r.from > a && r.from < e.date ? r.from : addDays(a, Math.round(daysBetween(a, e.date) / 2)); r.by = addDays(e.date, -7) > r.from ? addDays(e.date, -7) : ''; } else r.from = ''; }); }); return c; }
+  const laterFrom = i => { const s = F.s, a = i ? addDays(s.exams[0].date, 1) : s.start; return addDays(a, Math.round(daysBetween(a, s.exams[i].date) / 2)); };
+
+  /* ---------- the talk before the plan ---------- */
+  const ASK0 = [['before', 'Have you taken it before? How did it go?', ['First time', 'Second attempt']], ['why', 'Why this date? Does anything depend on it?', ['Match deadline', 'School deadline', 'Flexible']], ['did', 'What have you finished so far?', []], ['content', 'How is your content base?', ['Strong', 'Needs a review', 'Starting from zero']], ['how', 'How do you go through a block?', ['Timed', 'Tutor mode', 'Reads only the incorrects', 'Reads everything']], ['time', 'Do you finish blocks on time?', ['Yes', 'Just about', 'No']], ['cards', 'Do you use flashcards?', ['Every day', 'Sometimes', 'No']], ['busy', 'Work, school or rotations?', ['Free, only studying', 'School', 'Rotations', 'Working']], ['away', 'Any trips or busy weeks before the exam?', ['No']], ['worry', 'What worries you the most?', ['Timing', 'Forgetting', 'Long questions', 'Anxiety']], ['meet', 'How often do you want to meet?', ['Every week', 'Every 2 weeks', 'After each NBME']]];
+  const asks = () => { const m = store.get('sp:ask') || {}; return ASK0.filter(a => !(m.off || []).includes(a[0])).concat((m.own || []).map(q => ['q:' + q, q, []])); };
+  const label = k => k.startsWith('q:') ? k.slice(2) : (ASK0.find(a => a[0] === k) || [, k])[1];
+  function talkText() { const L = Object.entries(F.talk).filter(([, v]) => v && v.trim()).map(([k, v]) => `• ${label(k)} → ${v.trim().replace(/\s*\n\s*/g, ' / ')}`).concat(F.notes.map(n => `• ${n.pub ? 'Note for the student' : 'Note'} → ${n.t.replace(/\s*\n\s*/g, ' / ')}`)); return L.length ? `=== Talk, ${fs(today())} ===\n${L.join('\n')}\n=== end ===` : ''; }
+  const TX = /\n?=== Talk, [^\n]* ===\n([\s\S]*?)\n=== end ===/;
+  function readTalk(f, bg) { const m = String(bg || '').match(TX); if (!m) return; m[1].split('\n').forEach(l => { const x = l.match(/^• (.*?) → (.*)$/); if (!x) return; if (/^Note( for the student)?$/.test(x[1])) f.notes.push({ t: x[2], pub: x[1] !== 'Note', old: 1 }); else { const a = ASK0.find(a => a[1] === x[1]); f.talk[a ? a[0] : 'q:' + x[1]] = x[2]; } }); }
+  const askBox = (t, h) => `<div class="tkq"><b>${t}</b>${h}</div>`;
+  function talkHtml(isNew) {
+    const s = F.s, two = !!s.exams[1];
+    return `<div class="card pmf tk">${isNew ? nameHtml() : ''}${askBox('Which exam?', seg('mode', MODE, s.mode))}${s.exams.map((e, i) => askBox(two ? `When is ${STEPS[e.step].n}?` : 'When do you want to take it?', whenHtml(e, i))).join('')}
+      ${askBox('How many hours a day can you really study?', `<div class="gd2">${hoursHtml()}</div>`)}${askBox('Which days off?', offHtml())}
+      ${s.exams.map((e, i) => askBox(`Which practice tests did you do${two ? ' for ' + STEPS[e.step].n : ''}? <span class="muted">Tap it and write the score</span>`, `<div class="pmc s">${e.tests.map((t, k) => t.done ? '' : `<button type="button" data-pm="done" data-v="${i}.${k}">${esc(t.n)}</button>`).join('')}</div>${e.tests.some(t => t.done) ? `<div class="tkd">${e.tests.map((t, k) => t.done ? `<label><span>${esc(t.n)}</span><input type="text" inputmode="numeric" data-pt="${i}.${k}" value="${esc(t.score || '')}" placeholder="Score"><button type="button" class="iconbtn" data-pm="done" data-v="${i}.${k}" aria-label="Not done">✕</button></label>` : '').join('')}</div>` : ''}`)).join('')}
+      ${s.exams.map((e, i) => askBox(`Which systems feel weak${two ? ' for ' + STEPS[e.step].n : ''}?`, sysHtml(e, i))).join('')}
+      ${asks().map(([k, q, c]) => askBox(`${esc(q)}<button type="button" class="iconbtn tkx" data-pm="askx" data-v="${esc(k)}" title="Stop asking this" aria-label="Stop asking this">✕</button>`, `${c.length ? `<div class="pmc s">${c.map(x => `<button type="button" data-pm="say" data-v="${esc(k)}|${esc(x)}" aria-pressed="${(F.talk[k] || '').split(', ').includes(x)}">${esc(x)}</button>`).join('')}</div>` : ''}<textarea rows="1" data-pk="${esc(k)}" placeholder="Their answer" aria-label="${esc(q)}">${esc(F.talk[k] || '')}</textarea>`)).join('')}
+      <div class="row" style="gap:8px;flex-wrap:nowrap"><input type="text" data-ownq placeholder="Another question you always ask" aria-label="Another question"><button type="button" class="btn" data-pm="askadd">Add</button></div></div>
+    <div class="card pmv tkn"><div class="gr"><h2>Notes</h2></div>${notesHtml(true)}<button type="button" class="btn primary pmgo" data-pm="step" data-v="plan">Now build the plan</button></div>`;
+  }
+  const notesHtml = edit => `<div class="tkw">${F.notes.map((n, i) => `<div class="tkc${n.pub ? ' pub' : ''}"><p>${esc(n.t)}</p><div><button type="button" data-pm="npub" data-v="${i}">${n.pub ? 'The student sees it' : 'Only you'}</button><button type="button" class="iconbtn" data-pm="nx" data-v="${i}" aria-label="Delete note">✕</button></div></div>`).join('')}</div><div class="tka"><textarea rows="2" data-newn placeholder="Write a note, Enter adds it" aria-label="New note"></textarea></div>`;
+  function sideTalk() { const s = F.s, A = Object.entries(F.talk).filter(([, v]) => v && v.trim()), D = s.exams.flatMap(e => e.tests.filter(t => t.done).map(t => t.n + (t.score ? ' ' + t.score : ''))); return `<details class="card tks" data-side${F.side === false ? '' : ' open'}><summary><b>From the talk</b><button type="button" class="linkbtn small" data-pm="step" data-v="talk">Change</button></summary>${A.length || D.length ? `<dl>${D.length ? `<dt>Tests done</dt><dd>${esc(D.join(', '))}</dd>` : ''}${A.map(([k, v]) => `<dt>${esc(label(k))}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` : ''}${notesHtml()}</details>`; }
+
+  /* ---------- if rules ---------- */
+  const newRule = () => ({ id: trkId(), at: today(), t: 'any', c: 'below', p: 60, push: true, days: 14, inc: true, n: 20, old: '', x: '' });
+  const ruleText = r => { const D = []; if (r.push) D.push(`move the next test ${pl(+r.days || 14, 'day')} later`); if (r.inc) D.push(`do ${r.n || 20} incorrects a day until then`); if (r.old) D.push(`take ${r.old} next, not a new one`); if (r.x) D.push(r.x); return { w: `${r.t === 'any' ? 'Any practice test' : r.t} ${r.c === 'below' ? 'below' : 'at or above'} ${r.p}${r.p > 100 ? '' : '%'}`, d: D.join(', ') }; };
+  function ifsHtml() {
+    const s = F.s, T = s.exams.flatMap(e => e.tests), two = s.exams[1];
+    return `<div class="pmx"><b class="pml">If the score is… <span class="muted">the planner shows this as soon as a score is logged</span></b>${(s.ifs || []).map((r, i) => `<div class="ifr"><div class="ifw"><span>If</span><select data-if="${i}.t" aria-label="Test">${opt([['any', 'any practice test']].concat([...new Set(T.filter(t => t.on || t.done || t.n === r.t).map(t => t.n))].map(n => [n, n])), r.t)}</select><span>is</span><select data-if="${i}.c" aria-label="Below or above">${opt([['below', 'below'], ['above', 'at least']], r.c)}</select><input type="number" min="1" max="300" data-if="${i}.p" value="${r.p}" aria-label="Score"><button type="button" class="iconbtn" data-pm="ifx" data-v="${i}" aria-label="Remove this rule">✕</button></div>
+      <label class="gdk"><input type="checkbox" data-if="${i}.push"${r.push ? ' checked' : ''}><span>Move the next test <input type="number" min="1" max="60" data-if="${i}.days" value="${r.days}" aria-label="Days"> days later</span></label>
+      <label class="gdk"><input type="checkbox" data-if="${i}.inc"${r.inc ? ' checked' : ''}><span>Add <input type="number" min="5" max="100" data-if="${i}.n" value="${r.n}" aria-label="Incorrects a day"> incorrects a day until then</span></label>
+      <label class="f">Next test<select data-if="${i}.old">${opt([['', 'Keep the one in the plan']].concat([...new Set(T.filter(t => !t.on || t.done).map(t => t.n + (t.done ? ' (redo)' : '')))].map(n => [n, 'Take ' + n + ' instead'])), r.old)}</select></label><input type="text" data-if="${i}.x" value="${esc(r.x)}" placeholder="Anything else, in your words" aria-label="Anything else"></div>`).join('')}<button type="button" class="linkbtn small" data-pm="ifa">+ ${(s.ifs || []).length ? 'Another rule' : 'Add an if rule'}</button></div>`;
+  }
+
+  /* an existing student: their own answers from last time, or what the planner already knows about them */
+  function fromStudent() {
+    const st = S.data.student, v = trkLoad(), t = today();
+    if (v.pm && v.pm.exams) { const f = blank(v.pm.mode); f.s = { ...f.s, ...JSON.parse(JSON.stringify(v.pm)) }; if (f.s.start < t) f.s.start = t; readTalk(f, st.background); f.step = 'plan'; f.s.exams[0].date !== st.examDate && st.examDate > t && (f.s.exams[0].date = st.examDate, f.s.exams[0].in = 0); if (f.s.exams[0].date <= t && f.s.exams[1]) { f.s.exams.shift(); f.s.mode = String(f.s.exams[0].step); } return f; }
+    const k = /3/.test(st.exam) ? (/2/.test(st.exam) ? '23' : '3') : /2/.test(st.exam) ? (/1/.test(st.exam) ? '12' : '2') : '1', f = blank(k), e = f.s.exams[0]; readTalk(f, st.background); if (S.data.plan.some(x => !x.done && x.date >= t)) f.step = 'plan'; if (st.examDate > t) { e.date = st.examDate; e.in = 0; dates(f); }
+    const L = v.src.filter(s => trkNum(s.left) > 0); if (L.length) e.res = L.slice(0, 8).map((s, i) => ({ n: s.n, q: trkNum(s.left), how: /incorrect/i.test(s.n) ? 'inc' : i ? 'rand' : 'sys' }));
+    let q = null; try { q = JSON.parse(st.intake || (S.over && (S.over.students.find(x => x.id === st.id) || {}).intake) || 'null'); } catch (e) {}
+    if (q) { if (+q.hours) f.s.hWk = f.s.hWe = Math.min(16, +q.hours); if (Array.isArray(q.off)) f.s.off = q.off.map(Number); if (+q.qpd) e.pace = +q.qpd; if (q.qbank) e.res[0].n = q.qbank; f.s.tmg = !!q.videos; const K = Object.keys(STEPS[e.step].sys); (q.weak || []).forEach(w => { const h = K.find(n => n.toLowerCase().slice(0, 4) === String(w).toLowerCase().slice(0, 4)); if (h && !e.weak.includes(h)) e.weak.push(h); }); }
+    v.tests.filter(x => x.done).forEach(d => { const h = e.tests.find(x => x.n.toLowerCase() === d.n.toLowerCase().trim()); if (h) { h.on = false; h.done = true; h.score = d.score || ''; } }); return f;
+  }
+
+  /* ---------- the plan as planner items ---------- */
+  function rows() {
+    const out = [], s = F.s, nm = (e, h) => e.res.filter(r => h.includes(r.how) && +r.q).map(r => r.n).join(' + ') || (e.res[0] || {}).n || 'QBank', put = (d, text, type, order) => out.push({ date: d, text: String(text).slice(0, 480), type, order });
+    P.days.forEach(o => {
+      if (o.kind === 'exam') return put(o.d, o.exam + ' exam', 'Exam', 0); if (o.kind === 'off' || o.gap) return;
+      const e = s.exams[o.seg]; let k = 0; if (o.kind === 'rest') return put(o.d, 'Light day: formulas, ID and route ready, sleep early', 'Study', 0);
+      if (o.kind === 'test') { put(o.d, (o.tests.join(' + ') + ' (timed, full length)').replace(') (timed', ', timed'), 'Exam', 0); return; }
+      if (o.kind === 'review') put(o.d, 'Review the practice test: every incorrect and flagged question', 'Study', k++);
+      o.sys.filter(x => x.first).forEach(x => { const w = [s.hy && 'HY slides', s.tmg && 'crash course video'].filter(Boolean).join(' + '); if (w) put(o.d, 'The Match Guy ' + w + ': ' + x.n, 'Study', k++); });
+      const A = nm(e, ['sys']), R = nm(e, e.res.some(r => r.how === 'rand' && +r.q) ? ['rand'] : ['sys']);
+      o.sys.forEach(x => put(o.d, `${x.q} Qs ${x.n} (${A}, timed): review every explanation, right and wrong`, 'Qbank', k++));
+      if (o.rnd) put(o.d, `${o.rnd} Qs random (${R}, timed): review every explanation, right and wrong`, 'Qbank', k++);
+      if (o.inc + o.redo) put(o.d, `${o.inc + o.redo} Qs incorrects + flagged: redo and write down why`, 'Qbank', k++);
+      if (o.again) put(o.d, `${o.again} Qs second pass, random (timed)`, 'Qbank', k++);
+      (o.side || []).forEach(x => put(o.d, `${x.q} Qs ${x.n} (timed): review every explanation`, 'Qbank', k++));
+      if (o.b && s.exams[1]) put(o.d, `${o.b} Qs ${STEPS[s.exams[1].step].n} (${nm(s.exams[1], ['sys', 'rand'])}, timed)`, 'Qbank', k++);
+      if (o.ccs) put(o.d, pl(o.ccs, 'CCS case'), 'Study', k++); if (o.session) put(o.d, 'Session with Dr. Karim', 'Session', k++);
+      if (k) put(o.d, 'Write your misses in Missed Qs (reason + 1-line takeaway)', 'Study', 9);
+    }); return out;
+  }
+  const wrong = () => { const s = F.s; if (!good(s.start) || s.exams.some(e => !good(e.date))) return 'Fill in the dates.'; if (s.exams[0].date <= addDays(s.start, 2)) return `${STEPS[s.exams[0].step].n} has to be after the start.`; if (s.exams[1] && s.exams[1].date <= addDays(s.exams[0].date, 4)) return `${STEPS[s.exams[1].step].n} has to be after ${STEPS[s.exams[0].step].n}.`; if (s.off.length > 6) return 'Leave at least one study day a week.'; return ''; };
+
+  /* ---------- the form ---------- */
+  const seg = (k, L, v, c) => `<div class="pmc ${c || ''}">${L.map(([a, b]) => `<button type="button" data-pm="${k}" data-v="${esc(a)}" aria-pressed="${String(a) === String(v)}">${esc(b)}</button>`).join('')}</div>`, opt = (L, v) => L.map(([a, b]) => `<option value="${esc(a)}"${String(a) === String(v) ? ' selected' : ''}>${esc(b)}</option>`).join('');
+  const nameHtml = () => `<div class="gd2"><label class="f">Name<input type="text" data-pf="name" value="${esc(F.name)}" autocomplete="off" placeholder="Student name"></label><label class="f">WhatsApp number<input type="tel" data-pf="phone" value="${esc(F.phone)}" placeholder="Optional"></label></div>`;
+  const whenHtml = (e, i) => `${seg('in' + i, (i ? IN2 : IN1).map(([a, b]) => [a, 'Within ' + b]).concat([[0, 'Pick a date']]), e.in, 'in')}${e.in ? `<p class="small muted pmn">Aiming for ${fd(e.date)}. No date is booked, you can set the real one later.</p>` : `<input type="date" class="pmd" data-pe="${i}.date" value="${e.date}" min="${addDays(F.s.start, 3)}" aria-label="${STEPS[e.step].n} date">`}`;
+  const hoursHtml = () => `<label class="f">Hours a day, weekdays<input type="number" min="0" max="16" step="0.5" data-ps="hWk" value="${F.s.hWk}"></label><label class="f">Weekends<input type="number" min="0" max="16" step="0.5" data-ps="hWe" value="${F.s.hWe}"></label>`;
+  const offHtml = () => `<div class="pmc wk">${WD.map((w, i) => `<button type="button" data-pm="off" data-v="${i}" aria-pressed="${F.s.off.includes(i)}">${w}</button>`).join('')}</div>`;
+  const sysHtml = (e, i) => `<div class="pmc s">${Object.keys(STEPS[e.step].sys).map(n => `<button type="button" data-pm="sys" data-v="${i}.${esc(n)}" class="${e.weak.includes(n) ? 'weak' : e.skip.includes(n) ? 'skip' : ''}">${esc(n)}</button>`).join('')}</div>`;
+  function formHtml(isNew) {
+    const s = F.s, two = !!s.exams[1];
+    return `${isNew ? nameHtml() : ''}
+    <div><b class="pml">Exam</b>${seg('mode', MODE, s.mode)}</div>
+    ${s.exams.map((e, i) => `<div><b class="pml">${two || i ? STEPS[e.step].n + (i ? `, after ${STEPS[s.exams[0].step].n}` : '') : 'When is it'}</b>${whenHtml(e, i)}</div>`).join('')}
+    <div class="gd2">${hoursHtml()}</div>
+    <div><b class="pml">Days off</b>${offHtml()}</div>
+    ${s.exams.map((e, i) => `<div class="pmx"><b class="pml">Questions left${two ? ', ' + STEPS[e.step].n : ''}</b>${e.res.map((r, k) => `<div class="pmr"><input type="text" data-pr="${i}.${k}.n" value="${esc(r.n)}" aria-label="Source"><input type="number" min="0" data-pr="${i}.${k}.q" value="${r.q}" aria-label="Questions left"><select data-pr="${i}.${k}.how" aria-label="How to do it">${opt([['sys', 'By system'], ['rand', 'Random'], ['inc', 'At the end'], ['side', 'Alongside'], ['later', 'Later on']], r.how)}</select><button type="button" class="iconbtn" data-pm="rx" data-v="${i}.${k}" aria-label="Remove ${esc(r.n)}">✕</button>${r.how === 'side' ? `<label class="small muted">so many a day<input type="number" min="1" max="200" data-pr="${i}.${k}.per" value="${r.by ? '' : r.per || 20}"></label><label class="small muted">or done by<input type="date" data-pr="${i}.${k}.by" value="${r.by || ''}"></label>` : r.how === 'later' ? `<label class="small muted">starts on<input type="date" data-pr="${i}.${k}.from" value="${r.from || laterFrom(i)}"></label>` : ''}</div>`).join('')}<div class="row" style="gap:16px"><button type="button" class="linkbtn small" data-pm="ra" data-v="${i}">+ Another source</button><button type="button" class="linkbtn small" data-pm="rl" data-v="${i}">+ Second QBank later on</button></div>
+      <b class="pml" style="margin-top:14px">Weak systems${two ? ', ' + STEPS[e.step].n : ''} <span class="muted">tap once: goes first. Twice: leave it out</span></b>${sysHtml(e, i)}
+      <details class="pmt"><summary>Practice tests <span class="muted">${e.tests.filter(t => t.on).length} in the plan</span></summary><div class="pmc s">${e.tests.map((t, k) => `<button type="button" data-pm="tst" data-v="${i}.${k}" aria-pressed="${!!t.on}">${t.done ? 'Redo ' : ''}${esc(t.n)}${t.done && t.score ? ` · ${esc(t.score)}` : ''}</button>`).join('')}</div></details></div>`).join('')}
+    ${ifsHtml()}
+    <details class="pmt" data-more${F.more ? ' open' : ''}><summary>More</summary><div class="pmm"><div class="gd2"><label class="f">Starts<input type="date" data-ps="start" value="${s.start}" min="${today()}"></label>${s.exams.map((e, i) => `<label class="f">Questions a day${two ? ', ' + STEPS[e.step].n : ''}<input type="number" min="0" max="195" data-pe="${i}.pace" value="${e.pace || ''}" placeholder="Work it out"></label>`).join('')}
+      <label class="f">Style<select data-ps="style">${opt(Object.entries(STYLES).map(([k, v]) => [k, v[0]]), s.style)}</select></label><label class="f">Review days after a test<input type="number" min="0" max="3" data-ps="review" value="${s.review}"></label><label class="f">Test day<select data-ps="testDay">${opt([['', 'Any day']].concat(WD.map((w, i) => [i, w])), s.testDay)}</select></label><label class="f">Sessions with you<select data-ps="session">${opt([['0', 'Not in the plan'], ['1', 'Every week'], ['2', 'Every 2 weeks'], ['nbme', 'After each test']], s.session)}</select></label>
+      ${two ? `<label class="f">Both exams<select data-ps="overlap">${opt([[0, 'One after the other'], [25, 'A quarter of the time on the second'], [50, 'Half and half']], s.overlap)}</select></label>` : ''}${s.exams.map((e, i) => +e.step === 3 ? `<label class="f">CCS cases left<input type="number" min="0" data-pe="${i}.ccs" value="${e.ccs}"></label>` : '').join('')}</div>
+      <label class="gdk"><input type="checkbox" data-ps="hy"${s.hy ? ' checked' : ''}><span>The Match Guy HY slides at the start of each system</span></label><label class="gdk"><input type="checkbox" data-ps="tmg"${s.tmg ? ' checked' : ''}><span>Has the crash course videos</span></label>
+      ${isNew ? `<label class="gdk"><input type="checkbox" data-pf="move"${F.move ? ' checked' : ''}><span>The student can change the plan</span></label><label class="f">Private note<textarea data-pf="note" rows="2" placeholder="Only you see this">${esc(F.note)}</textarea></label>` : ''}</div></details>`;
+  }
+  /* ---------- the preview ---------- */
+  function lineOf(o) { const q = (o.q || 0) + (o.redo || 0) + (o.again || 0) + (o.b || 0) + (o.side || []).reduce((a, x) => a + x.q, 0); return o.kind === 'exam' ? `<b>${o.exam} exam</b>` : o.gap ? 'Rest' : o.kind === 'off' ? '<span class="muted">Off</span>' : o.kind === 'test' ? `<b>${esc(o.tests.join(' + '))}</b>` : o.kind === 'rest' ? 'Light day' : [o.kind === 'review' ? 'Review the test' : '', o.sys.map(x => `${x.q} ${esc(x.n)}`).join(', '), o.rnd ? o.rnd + ' random' : '', o.inc + o.redo ? o.inc + o.redo + ' incorrects' : '', o.again ? o.again + ' second pass' : '', (o.side || []).map(x => `${x.q} ${esc(x.n)}`).join(', '), o.b ? o.b + ' ' + STEPS[F.s.exams[1].step].n : '', o.ccs ? o.ccs + ' CCS' : ''].filter(Boolean).join(', ') || String(q); }
+  function preview(isNew) {
+    const s = F.s, bad = wrong(); if (bad) { P = null; return `<h2>${bad}</h2><p class="muted">The plan shows up here as you fill this in.</p>`; }
+    P = PE.build(view(s)); const G = P.segs, days = 7 - s.off.length, two = G.length > 1, day = g => g.qDay + g.bDay, wks = [], q = o => (o.q || 0) + (o.redo || 0) + (o.again || 0) + (o.b || 0) + (o.side || []).reduce((a, x) => a + x.q, 0);
+    P.days.forEach((o, i) => { const w = wks[i / 7 | 0] = wks[i / 7 | 0] || { d: o.d, q: 0, t: [], k: 0, sys: 0, n: 0 }; w.q += q(o); w.t.push(...(o.tests || [])); if (o.kind === 'exam') w.k = o.exam; w.seg = o.seg; if ((o.sys || []).length) w.sys++; }); const mx = Math.max(1, ...wks.map(w => w.q));
+    const W = [];
+    G.forEach((g, i) => { const n = two ? STEPS[g.ex.step].n + ': ' : '', e = s.exams[i];
+      if (g.unfinished > 0 && +e.pace) W.push(`<div class="gdy"><b>${n}${num(g.unfinished)} questions are left over at ${e.pace} a day</b><button type="button" class="btn sm" data-pm="fix" data-v="pace.${i}">Work it out for me</button></div>`);
+      else if (g.use > 1.02) { const d = PE.fitDate(view(s), i), m = d && (i ? IN2 : IN1).find(([a]) => a > (e.in || 0) && inDate(i ? s.exams[0].date : s.start, a) >= d); W.push(`<div class="gdy"><b>${n}${n ? 'too' : 'Too'} much for the time</b><span>It needs ${Math.round(g.hours / g.studyDays * g.use * 2) / 2} hours a day and there are ${Math.round(g.hours / g.studyDays * 2) / 2}.</span><span class="row" style="gap:8px;margin-top:6px">${d ? `<button type="button" class="btn sm" data-pm="fix" data-v="${m ? 'in' : 'date'}.${i}.${m ? m[0] : d}">${m ? 'Make it ' + m[1] : 'Move it to ' + fs(d)}</button>` : ''}<button type="button" class="btn sm" data-pm="fix" data-v="cut.${i}">Drop ${num(Math.max(0, g.total - g.cap))} questions</button></span></div>`); }
+      else if (g.spare > 20 && !+e.pace) { const m = e.in && (i ? IN2 : IN1).find(([a]) => { if (a >= e.in) return; const c = JSON.parse(JSON.stringify(s)); c.exams[i].in = a; dates({ s: c }); return PE.build(view(c)).segs[i].use < .8; }); W.push(`<div class="pmo"><b>${n || ''}${n ? 'all' : 'All'} questions are done once by ${fs(g.doneBy)}</b><span>The rest is incorrects and a second pass.</span><span class="row" style="gap:8px;margin-top:6px">${m ? `<button type="button" class="btn sm" data-pm="fix" data-v="in.${i}.${m[0]}">${m[1][0].toUpperCase() + m[1].slice(1)} is enough</button>` : ''}${g.enough > 4 ? `<button type="button" class="btn sm" data-pm="fix" data-v="spread.${i}">Spread them: ${g.enough} a day</button>` : ''}</span></div>`); }
+      if (g.left.length) W.push(`<p class="small muted" style="margin:0">${n}${n ? 'no' : 'No'} room for ${esc(g.left.join(', '))}.</p>`); });
+    const T = G.flatMap(g => g.testDays.map(d => [d, g.tests[d].join(' + '), g])), old = isNew ? [] : S.data.plan.filter(x => x.date >= s.start && !x.done && !Number(x.doneQ) && !x.eventId && !x.startTime);
+    return `<h2>${day(G[0])} questions a day${two && day(G[1]) !== day(G[0]) ? `, then ${day(G[1])}` : ''}</h2><p class="muted" style="margin:2px 0 0">${pl(days, 'day')} a week. ${G.map(g => `${STEPS[g.ex.step].n} ${g.ex.in ? 'around ' : 'on '}${fs(g.to)}, ${Math.round(g.T / 7)} weeks`).join('. ')}.</p>
+    <div class="pmw" aria-hidden="true">${wks.map(w => `<i title="Week of ${fs(w.d)}: ${w.q} questions${w.t.length ? ', ' + esc(w.t.join(', ')) : ''}" class="${w.k ? 'ex' : w.sys ? 'sy' : ''}"><b style="height:${w.k ? 100 : Math.max(4, w.q / mx * 100)}%"></b>${w.t.length ? '<u></u>' : ''}</i>`).join('')}</div><p class="small muted pmk"><span><i class="sy"></i>Systems</span><span><i></i>Random</span><span><i class="dt"></i>Test that week</span><span><i class="ex"></i>Exam</span></p>
+    ${W.join('')}
+    <b class="pml">First week</b><div class="pml7">${P.days.slice(0, 7).map(o => `<div><span class="muted">${fmtDay(o.d).split(',')[0]}</span><span>${lineOf(o)}</span></div>`).join('')}</div>
+    ${(s.ifs || []).length ? `<div class="pmo"><b>If rules</b>${s.ifs.map(r => { const x = ruleText(r); return `<span>${esc(x.w)}: ${esc(x.d || 'nothing chosen yet')}</span>`; }).join('')}</div>` : ''}
+    ${T.length ? `<details class="pmt"><summary>Practice tests <span class="muted">${T.length}, first on ${fs(T[0][0])}</span></summary><div class="pml7">${T.map(([d, n]) => `<div><span class="muted">${fs(d)}</span><span>${esc(n)}</span></div>`).join('')}</div></details>` : ''}
+    <details class="pmt"><summary>Every day</summary><div class="pml7 all">${P.days.map(o => `<div><span class="muted">${fs(o.d)}</span><span>${lineOf(o)}</span></div>`).join('')}</div></details>
+    <button type="button" class="btn primary pmgo" data-pm="save">${isNew ? 'Create the student and the plan' : old.length ? 'Replace the plan' : 'Save the plan'}</button>${old.length ? `<p class="small muted" style="margin:0;text-align:center">${pl(old.length, 'open item')} from ${fs(s.start)} on ${old.length === 1 ? 'is' : 'are'} replaced. Ticked items and booked sessions stay, and you can undo it.</p>` : ''}`;
+  }
+  const isNew = () => S.admin.view === 'add', root = () => document.querySelector('.pm');
+  function draw(all) { const r = root(); if (!r) return; const y = scrollY, step = F.step || 'plan'; r.className = 'pm ' + step; document.querySelectorAll('[data-pm=step][data-t]').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === step));
+    if (step === 'talk') { if (all) { r.innerHTML = talkHtml(isNew()); scrollTo(0, y); grow(); } P = null; keepF(); return; }
+    if (all || !r.querySelector('.pmp')) { const op = [...r.querySelectorAll('.pmp details')].map(d => d.open); r.innerHTML = `<div class="pml0">${sideTalk()}<div class="card pmf pmp"></div></div><div class="card pmv"></div>`; r.querySelector('.pmp').innerHTML = formHtml(isNew()); r.querySelectorAll('.pmp details').forEach((d, i) => { if (op[i]) d.open = true; }); scrollTo(0, y); } const open = [...r.querySelectorAll('.pmv details')].map(d => d.open); r.querySelector('.pmv').innerHTML = preview(isNew()); r.querySelectorAll('.pmv details').forEach((d, i) => { d.open = !!open[i]; }); keepF(); }
+  const keepF = () => { if (isNew()) store.set('sp:pmnew', { t: Date.now(), F }); };
+  const grow = () => document.querySelectorAll('.tk textarea').forEach(t => { t.style.height = 'auto'; t.style.height = Math.max(44, t.scrollHeight + 2) + 'px'; });
+  const shell = () => `<div class="pms"><button type="button" data-pm="step" data-t data-v="talk"><i>1</i>Talk first</button><button type="button" data-pm="step" data-t data-v="plan"><i>2</i>Build the plan</button></div><div class="pm"></div>`;
+
+  /* ---------- saving ---------- */
+  async function save(b) {
+    const nw = isNew(); if (!P) return; if (nw && !F.name.trim()) { const n = root().querySelector('[data-pf=name]'); n.focus(); return toast('Type the student name first'); }
+    const s = F.s, L = rows(), e = s.exams[0], ex = STEPS[e.step].n; b.disabled = true; b.textContent = 'Saving…'; let sid = nw ? F.sid : S.admin.sid;
+    try {
+      const sum = s.exams.map(e => `${STEPS[e.step].n} ${e.in ? 'around' : 'on'} ${e.date}, ${e.res.map(r => r.q + ' ' + r.n).join(', ')}${e.weak.length ? ', weak: ' + e.weak.join(', ') : ''}`).join('. ') + `. ${s.hWk} h weekdays, ${s.hWe} h weekends, off ${s.off.map(d => WD[d]).join(', ') || 'none'}.`;
+      if (nw && !sid) { const r = await call('addStudent', { name: F.name.trim(), exam: ex, examDate: e.date, background: [F.note.trim(), sum, talkText()].filter(Boolean).join('\n'), canReschedule: F.move }); sid = F.sid = r.id; store.set('sp:pmnew', { t: Date.now(), F }); if (F.phone.trim()) await call('updateStudent', { id: sid, phone: F.phone }); }
+      const r = await GP.send({ plan: { from: s.start, items: L } }, sid);
+      const have = nw ? { src: [], tests: [] } : trkLoad(), v = { ...have, u: Date.now(), pm: JSON.parse(JSON.stringify({ ...s, note: undefined, moreOpen: undefined })) };
+      if (!v.src.length) { const by = {}; s.exams.forEach(e => e.res.filter(r => +r.q && r.n.trim()).forEach(r => { const k = r.n.trim().toLowerCase(), h = by[k] = by[k] || { id: trkId(), n: r.n.trim(), total: 0, left: 0, at: [] }; h.total += +r.q; h.left += +r.q; h.at.push(STEPS[e.step].n); })); v.src = Object.values(by).map(({ at, ...h }) => ({ ...h, n: at[1] ? `${h.n} (${at.join(' + ')})` : h.n })); }
+      const D = {}; P.segs.forEach(g => g.testDays.forEach(d => g.tests[d].forEach(n => { D[n + (P.segs[1] ? ', ' + STEPS[g.ex.step].n : '')] = d; }))); v.tests = v.tests.filter(t => t.done || t.score || t.date < s.start || !t.pm); Object.entries(D).forEach(([n, d]) => { const h = v.tests.find(t => t.n.toLowerCase() === n.toLowerCase()); if (h) { if (!h.done) h.date = d; } else v.tests.push({ id: trkId(), n, date: d, done: false, score: '', pm: 1 }); });
+      s.exams.forEach(e => e.tests.filter(t => t.done).forEach(t => { const h = v.tests.find(x => x.n.toLowerCase() === t.n.toLowerCase()); if (h) { h.done = true; if (t.score) h.score = t.score; } else v.tests.push({ id: trkId(), n: t.n, date: '', done: true, score: t.score || '', old: 1 }); }));
+      const pub = F.notes.filter(n => n.pub && !n.old); if (pub.length) await call('addNote', { studentId: sid, date: today(), title: 'From our talk', summary: pub.map(n => n.t).join('\n'), actions: '' });
+      if (!nw) { const bg = String(S.data.student.background || '').replace(TX, '').trim(), t2 = [bg, talkText()].filter(Boolean).join('\n'); if (t2 !== (S.data.student.background || '')) await call('updateStudent', { id: sid, background: t2 }); }
+      if (!nw) { v.log = (v.log || []).concat({ t: Date.now(), w: 'a', x: 'New plan from ' + fs(s.start) }).slice(-25); if (S.data.student.exam !== ex || S.data.student.examDate !== e.date) await call('updateStudent', { id: sid, exam: ex, examDate: e.date }); }
+      await call('trackerSave', { studentId: sid, json: JSON.stringify(v) }); store.set('sp:pmnew', null);
+      S.admin.sid = sid; store.set(CP.UK(), CP.undos().concat({ t: Date.now(), what: 'New plan', inv: { set: [], reopen: [], remove: r.added.map(x => x.id), restore: r.removed } }).slice(-10));
+      F = null; S.weekStart = mondayOf(s.start); trkLoad.v = null; store.set('sp:admin:s:' + sid, null); await openStudent(sid, 'plan'); SND.play('save'); nw ? toast('Student and plan created. Copy their link at the top.') : CP.snack(`New plan saved, ${pl(L.length, 'item')}`);
+    } catch (er) { toast(er.message || 'Not saved, try again'); draw(); }
+  }
+
+  /* ---------- hooks ---------- */
+  renderAdd = function () { if (!F || F.of !== 'new') { const k = store.get('sp:pmnew'); F = k && k.F && k.F.s && Date.now() - k.t < 2 * 864e5 ? k.F : blank('1'); F.of = 'new'; if (F.s.start < today()) F.s.start = today(); dates(F); } adminPage('Add a student', 'Talk to them first, then the plan is made as you type', shell(), F.name || F.sid ? '<button class="btn" data-pm="clear">Start over</button>' : ''); draw(true); };
+  const _bh = builderHtml; builderHtml = function (e) { return shell() + `<details class="card pmt"><summary>The old plan builder</summary>${_bh(e)}</details>`; };
+  const _raV31 = renderAdminStudent; renderAdminStudent = function () { const r = _raV31.apply(this, arguments); try { if (S.admin.stab === 'builder' && root()) { if (!F || F.of !== S.admin.sid) { F = fromStudent(); F.of = S.admin.sid; } draw(true); } next(); about(); rulesUi(); } catch (e) { console.error('v31', e); } return r; };
+  const _rsV31 = renderStudent; renderStudent = function () { const r = _rsV31.apply(this, arguments); try { next(); about(); rulesUi(); } catch (e) { console.error('v31', e); } return r; };
+  /* Step 1 is over: Step 2 becomes the exam by itself */
+  const asked = {}; function next() { const st = S.data && S.data.student; if (!st || !st.examDate || st.examDate >= today() || st.finished || asked[st.id] || (typeof isDemoMode === 'function' && isDemoMode())) return; if (!S.data.plan.some(x => x.type === 'Exam' && !x.done && x.date > today() && /^Step (1|2 CK|3) exam$/.test(x.text))) return; asked[st.id] = 1; GP.send({ advance: true }, st.id).then(r => { if (r.student && S.data && S.data.student.id === st.id) { Object.assign(S.data.student, r.student); rerender(); } }).catch(() => {}); }
+  function about() { const st = S.data.student, p = trkLoad().pm, e = p && p.exams && p.exams.find(e => e.in && e.date === st.examDate); if (!e) return; const t = fmtDay(st.examDate); const w = document.createTreeWalker(document.getElementById('app'), 4); let n; while ((n = w.nextNode())) if (n.nodeValue.includes(t) && !n.parentElement.closest('#pane .item,#pane .cpk,.pm,option') && !/not booked/.test(n.nodeValue)) { n.nodeValue = n.nodeValue.replace(t, 'Around ' + fs(st.examDate) + ', not booked yet'); break; } }
+  document.addEventListener('input', e => {
+    const t = e.target, r = t.closest && t.closest('.pm'); if (!r || !F) return; const d = t.dataset, s = F.s, v = t.type === 'checkbox' ? t.checked : t.value;
+    if (d.pf) { F[d.pf] = v; store.set('sp:pmnew', { t: Date.now(), F }); return; }
+    if (d.pk) { F.talk[d.pk] = v; t.style.height = 'auto'; t.style.height = Math.max(44, t.scrollHeight + 2) + 'px'; return keepF(); }
+    if (d.pt) { const [i, k] = d.pt.split('.'); s.exams[i].tests[k].score = String(v).slice(0, 12); return keepF(); }
+    if (d.if) { const [i, k] = d.if.split('.'); s.ifs[i][k] = t.type === 'number' ? Math.max(1, Math.min(300, Math.round(+v || 1))) : typeof v === 'string' ? v.slice(0, 160) : v; }
+    else if (d.ps) { s[d.ps] = t.type === 'number' ? Math.min(16, Math.max(0, +v || 0)) : v; if (d.ps === 'start') { if (!good(v)) return; dates(F); } }
+    else if (d.pe) { const [i, k] = d.pe.split('.'); s.exams[i][k] = k === 'date' ? v : Math.min(k === 'pace' ? 195 : 999, Math.max(0, +v || 0)); if (k === 'date') { if (!good(v)) return; dates(F); } }
+    else if (d.pr) { const [i, k, f] = d.pr.split('.'), x = s.exams[i].res[k]; x[f] = f === 'q' ? Math.min(20000, Math.max(0, Math.round(+v || 0))) : f === 'per' ? Math.min(200, Math.max(1, Math.round(+v || 20))) : v; if (f === 'per') x.by = ''; if (f === 'how') { if (v === 'later' && !x.from) x.from = laterFrom(+i); return draw(true); } }
+    else return; clearTimeout(draw.t); draw.t = setTimeout(() => draw(false), 120);
+  });
+  document.addEventListener('toggle', e => { if (e.target.matches && e.target.matches('[data-more],[data-side]') && F) F[e.target.matches('[data-side]') ? 'side' : 'more'] = e.target.open; }, true);
+  window.addEventListener('click', e => {
+    const b = e.target.closest && e.target.closest('[data-pm]'); if (!b || !F) return; e.preventDefault(); e.stopPropagation(); const k = b.dataset.pm, v = b.dataset.v, s = F.s, [i, x, y] = String(v || '').split('.');
+    if (k === 'save') return save(b); if (k === 'clear') { F = null; store.set('sp:pmnew', null); return renderAdd(); }
+    if (k === 'step') { F.step = v; draw(true); scrollTo(0, 0); return; }
+    if (k === 'mode') setMode(v);
+    else if (k === 'say') { const j = v.indexOf('|'), q = v.slice(0, j), a = v.slice(j + 1), L = (F.talk[q] || '').split(', ').filter(Boolean); F.talk[q] = (L.includes(a) ? L.filter(x => x !== a) : L.concat(a)).join(', '); if (q === 'meet') s.session = /After each/.test(F.talk[q]) ? 'nbme' : /2 weeks/.test(F.talk[q]) ? '2' : /Every week/.test(F.talk[q]) ? '1' : '0'; }
+    else if (k === 'done') { const t = s.exams[i].tests[x]; t.done = !t.done; if (t.done) t.on = false; }
+    else if (k === 'askadd') { const q = root().querySelector('[data-ownq]').value.trim(); if (!q) return; const m = store.get('sp:ask') || {}; m.own = [...new Set((m.own || []).concat(q.slice(0, 120)))]; store.set('sp:ask', m); }
+    else if (k === 'askx') { const m = store.get('sp:ask') || {}; if (v.startsWith('q:')) m.own = (m.own || []).filter(q => 'q:' + q !== v); else m.off = (m.off || []).concat(v); delete F.talk[v]; store.set('sp:ask', m); }
+    else if (k === 'nx') F.notes.splice(+v, 1); else if (k === 'npub') { F.notes[v].pub = !F.notes[v].pub; F.notes[v].old = 0; }
+    else if (k === 'ifa') (s.ifs = s.ifs || []).push(newRule()); else if (k === 'ifx') s.ifs.splice(+v, 1);
+    else if (k === 'rl') s.exams[i].res.push({ n: 'Second QBank', q: 500, how: 'later', from: laterFrom(+i) });
+    else if (k === 'in0' || k === 'in1') { s.exams[+k[2]].in = +v; dates(F); }
+    else if (k === 'off') s.off = s.off.includes(+v) ? s.off.filter(d => d !== +v) : s.off.concat(+v);
+    else if (k === 'rx') s.exams[i].res.splice(+x, 1); else if (k === 'ra') s.exams[i].res.push({ n: '', q: 0, how: s.exams[i].res.length ? 'rand' : 'sys' });
+    else if (k === 'sys') { const n = v.slice(v.indexOf('.') + 1), ex = s.exams[i]; if (ex.weak.includes(n)) { ex.weak = ex.weak.filter(a => a !== n); ex.skip.push(n); } else if (ex.skip.includes(n)) ex.skip = ex.skip.filter(a => a !== n); else ex.weak.push(n); }
+    else if (k === 'tst') { const t = s.exams[i].tests[x], d = b.closest('details'); t.on = !t.on; b.setAttribute('aria-pressed', t.on); d.querySelector('summary .muted').textContent = s.exams[i].tests.filter(t => t.on).length + ' in the plan'; return draw(false); }
+    else if (k === 'fix') { const [w, j, z] = v.split(/\.(?=.)/), ex = s.exams[j], g = P.segs[j]; if (w === 'pace') ex.pace = 0; if (w === 'spread') ex.pace = g.enough; if (w === 'in') ex.in = +v.split('.').slice(2).join('.'); if (w === 'date') { ex.in = 0; ex.date = z; } if (w === 'cut') { let c = g.total - g.cap; ex.res.slice().sort((a, b) => b.q - a.q).forEach(r => { const n = Math.min(c, +r.q); r.q -= n; c -= n; }); } dates(F); }
+    draw(true); if (k === 'done' && s.exams[i].tests[x].done) { const z = root().querySelector(`[data-pt="${i}.${x}"]`); if (z) z.focus(); } if (k === 'ra' || k === 'rl') { const L = root().querySelectorAll(`[data-pr^="${i}."][data-pr$=".n"]`); L[L.length - 1].focus(); }
+  }, true);
+
+  document.addEventListener('keydown', e => { const t = e.target; if (!F || !t.matches || e.key !== 'Enter' || e.shiftKey || e.isComposing) return; if (t.matches('[data-newn]')) { e.preventDefault(); addNote(t); const n = root().querySelector('[data-newn]'); if (n) n.focus(); } else if (t.matches('[data-ownq]')) { e.preventDefault(); root().querySelector('[data-pm=askadd]').click(); } });
+  document.addEventListener('focusout', e => { if (F && e.target.matches && e.target.matches('[data-newn]') && e.target.value.trim() && !(e.relatedTarget && e.relatedTarget.closest('[data-pm]'))) addNote(e.target); });
+  function addNote(t) { const v = t.value.trim(); if (!v) return; F.notes.push({ t: v.slice(0, 1000), pub: false }); t.value = ''; draw(true); }
+
+  /* ---------- a score came in: does one of the rules apply? ---------- */
+  const val = x => { const m = String(x == null ? '' : x).match(/\d+(\.\d+)?/); return m ? +m[0] : null; }, base = n => String(n).toLowerCase().replace(/\(.*?\)|, step.*$/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const isTest = x => x.type === 'Exam' && !x.done && !/^Step (1|2 CK|3) exam$/.test(x.text) && x.date >= today();
+  function due() {
+    const v = trkLoad(), R = (v.pm && v.pm.ifs) || [], out = []; if (!R.length) return out; const at = {};
+    v.tests.forEach(t => { const s = val(t.score); if (s != null && !t.old) at[base(t.n)] = { n: t.n, s, d: t.date || today() }; });
+    (S.data.scores || []).filter(x => (S.data.assessments || []).includes(x.source) && x.percent !== '' && x.percent != null).forEach(x => { const n = x.label && /\d|uwsa|free/i.test(x.label) ? x.label : x.source; at[base(n)] = { n, s: +x.percent, d: x.date }; });
+    R.forEach(r => Object.values(at).forEach(a => { if (a.d < r.at || (a.s > 100) !== (r.p > 100)) return; if (r.t !== 'any' && base(r.t) !== base(a.n)) return; if (r.c === 'below' ? a.s >= r.p : a.s < r.p) return; const id = r.id + '|' + base(a.n); if ((v.ifd || {})[id]) return; out.push({ id, r, a }); })); return out;
+  }
+  /* the next test moves, and the ones after it keep their order and at least a few days between them, all before the exam */
+  function moveTest(W, days, just) {
+    const ex = S.data.student.examDate > today() ? S.data.student.examDate : '9999-12-31', L = W.rows.filter(x => isTest(x) && just(x) && !W.gone.has(x.id) && x.date < ex).sort(byDate); if (!L.length) return null;
+    const real = y => /^Step (1|2 CK|3) exam$/.test(y.text), tests = () => new Set(W.rows.filter(y => y.type === 'Exam').map(y => y.date)), study = () => { const T = tests(); return [...new Set(W.rows.filter(y => !y.done && y.type !== 'Session' && y.type !== 'Exam' && y.date > today() && y.date < addDays(ex, -3)).map(y => y.date))].filter(d => !T.has(d)).sort(); };
+    const pool = [...new Set(study().concat(L.map(x => x.date)))].sort(), plan = (n, g) => { const out = []; for (let i = 0; i < L.length; i++) { const min = i ? [L[i].date, addDays(out[i - 1], g)].sort()[1] : addDays(L[0].date, n), d = pool.find(d => d >= min); if (!d) return null; out.push(d); } return out; };
+    let T = null; for (let n = days; n > 0 && !T; n--) for (const g of [10, 7, 5, 4]) if ((T = plan(n, g))) break; if (!T) return null;
+    const from = L.map(x => x.date), sw = (a, b) => W.rows.forEach(y => { if (y.done || y.type === 'Session' || y.eventId || Number(y.doneQ) || real(y)) return; if (y.date === a) y.date = b; else if (y.date === b) y.date = a; });
+    for (let i = L.length - 1; i >= 0; i--) if (T[i] !== from[i]) {
+      const rv = [...new Set(W.rows.filter(y => !y.done && y.date > from[i] && y.date <= addDays(from[i], 4) && /^review (the practice test|nbme|uwsa|free)/i.test(y.text)).map(y => y.date))].sort(); sw(from[i], T[i]);
+      rv.forEach(d => { const taken = x => W.rows.some(y => y.date === x && /^review the practice test/i.test(y.text)), n = study().find(z => z > T[i] && (z === d || !taken(z))); if (n && n !== d) sw(d, n); });
+    }
+    return { x: L[0], from: from[0], to: T[0] };
+  }
+  async function fire(it) {
+    const { r } = it, W = CP.world(), done = [], just = x => base(x.text) !== base(it.a.n); let to = '', was = '';
+    if (r.push) { const m = moveTest(W, +r.days || 14, just); if (m) { to = m.to; done.push(`next test on ${fs(m.to)}`); } }
+    if (r.old) { const x = W.rows.filter(x => isTest(x) && just(x)).sort(byDate)[0]; if (x) { was = x.text; x.text = (r.old + ' (timed, full length)').replace(') (timed', ', timed'); done.push(r.old + ' next'); } }
+    if (done.length) await CP.save(W, `Rule after ${it.a.n}: ${done.join(', ')}`);
+    if (r.inc) { const n = Math.min(195, +r.n || 20), end = to || addDays(today(), +r.days || 14), D = CP.world().days(400).filter(d => d > today() && d < end); if (D.length) { const T = n * D.length; GP.took(await GP.send({ items: D.map((d, i) => ({ date: d, text: `${n} Qs · Incorrects after ${String(it.a.n).slice(0, 40)} (${i * n + 1}–${(i + 1) * n} of ${T})` })), remove: [] })); done.push(`${n} incorrects a day on ${pl(D.length, 'day')}`); } }
+    const v = trkLoad(); if (was) { const h = v.tests.find(t => !t.done && base(t.n) === base(was)); if (h) h.n = r.old; }
+    S.data.plan.filter(isTest).forEach(x => { const h = v.tests.find(t => !t.done && t.date && base(t.n) === base(x.text)); if (h) h.date = x.date; });
+    mark(it); rerender(); CP.snack(done.length ? 'Done: ' + done.join(', ') : 'Noted');
+  }
+  function mark(it) { const v = trkLoad(); v.ifd = { ...(v.ifd || {}), [it.id]: today() }; trkSave(v); }
+  function rulesUi() {
+    const pane = document.getElementById('pane'), tab = GP.nm() ? S.admin.stab : S.tab; if (!pane || pane.querySelector('.ifc')) return; const v = trkLoad(), R = (v.pm && v.pm.ifs) || []; if (!R.length) return;
+    if (tab === 'home' || tab === 'plan' || tab === 'scores') { const D = due(); if (D.length) pane.insertAdjacentHTML('afterbegin', D.slice(0, 2).map(it => { const x = ruleText(it.r), act = it.r.push || it.r.inc || it.r.old; return `<div class="ifc"><b>${esc(it.a.n)}: ${it.a.s}${it.a.s > 100 ? '' : '%'}</b><span>${GP.nm() ? 'Your rule' : 'What we agreed'} for ${it.r.c === 'below' ? 'below' : 'at least'} ${it.r.p}${it.r.p > 100 ? '' : '%'}: ${esc(x.d)}.</span><div class="row" style="gap:8px;margin-top:6px">${act && GP.may() ? `<button class="btn primary" data-ifgo="${esc(it.id)}">Change the plan now</button>` : ''}<button class="btn" data-ifno="${esc(it.id)}">${act ? 'Keep the plan' : 'Got it'}</button></div></div>`; }).join('')); }
+    if (tab === 'change') pane.insertAdjacentHTML('beforeend', `<div class="card ifc2"><h2>After each practice test</h2>${R.map(r => { const x = ruleText(r); return `<div class="cpi"><span class="grow"><b>${esc(x.w)}</b><br><span class="small muted">${esc(x.d)}</span></span></div>`; }).join('')}</div>`);
+  }
+  document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-ifgo],[data-ifno]'); if (!b) return; e.preventDefault(); const it = due().find(x => x.id === (b.dataset.ifgo || b.dataset.ifno)); if (!it) return; if (typeof isDemoMode === 'function' && isDemoMode()) return demoToast(); if (b.dataset.ifno) { mark(it); return rerender(); } CP.guard(b, () => fire(it)); });
+
+  document.head.insertAdjacentHTML('beforeend', `<style>
+.pms{display:flex;gap:8px;margin-bottom:14px}.pms button{flex:1;max-width:260px;display:flex;align-items:center;gap:10px;min-height:48px;padding:0 16px;border:1px solid var(--line);border-radius:13px;background:var(--surface,#fff);color:var(--muted);font:600 15px var(--font);cursor:pointer}.pms i{font-style:normal;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:var(--fill);font-size:13px}.pms [aria-pressed=true]{border-color:var(--ink);color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}.pms [aria-pressed=true] i{background:var(--ink);color:var(--bg,#fff)}
+.pml0{display:grid;gap:14px;min-width:0}.pml0 .card{margin:0}.pm.talk{grid-template-columns:minmax(0,1.35fr) minmax(0,.65fr)}.pmf.tk{gap:0}.tka{margin-top:8px}.tkq{padding:16px 0;border-top:1px solid var(--line)}.tk>.tkq:first-child{border:0;padding-top:0}.tkq>b{display:flex;align-items:center;gap:8px;font-size:15.5px;font-weight:600;margin-bottom:9px}.tkq>b .muted{font-weight:400;font-size:13px}.tkx{margin-left:auto;opacity:.4}.tkx:hover{opacity:1}.tk textarea{resize:none;overflow:hidden;line-height:1.4}.tkd{display:grid;gap:7px;margin-top:10px}.tkd label{display:grid;grid-template-columns:1fr 110px 38px;gap:8px;align-items:center;font-size:14.5px;font-weight:500}.pm .tkd input{margin:0}
+.tkw{display:grid;gap:8px}.tkw:empty{display:none}.tkc{background:#fff8d9;color:#3d3200;border-radius:12px;padding:12px 8px 6px 14px;font-size:14.5px}.dark .tkc{background:#37300f;color:#f3e6b0}.tkc.pub{background:#e4efff;color:#0c2b5e}.dark .tkc.pub{background:#142a4d;color:#cfe0ff}.tkc p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.tkc div{display:flex;justify-content:space-between;align-items:center}.tkc button{color:inherit;background:none;border:0;font:500 12.5px var(--font);min-height:34px;padding:0;opacity:.75;cursor:pointer;text-decoration:underline;text-underline-offset:3px}.tkc .iconbtn{text-decoration:none;min-width:34px}.pm .tka textarea{margin:0;min-height:64px}
+.tks{padding:14px 18px}.tks summary{display:flex;justify-content:space-between;align-items:center;cursor:pointer;min-height:34px}.tks dl{margin:6px 0 12px;display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);gap:6px 14px;font-size:14px}.tks dt{color:var(--muted)}.tks dd{margin:0;font-weight:500;overflow-wrap:anywhere}
+.ifr{border:1px solid var(--line);border-radius:14px;padding:13px;display:grid;gap:10px;margin-bottom:10px}.ifw{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:14.5px}.pm .ifw select{width:auto;margin:0}.pm .ifr .ifw input[type=number]{width:74px;margin:0}.pm .ifr .gdk input[type=number]:not([type=checkbox]){width:74px;min-height:38px;margin:0 4px}.ifw .iconbtn{margin-left:auto}.ifr .gdk{align-items:center}
+.ifc{display:grid;gap:2px;border:1px solid #e8b46a;background:#fff6e6;color:#5c3500;border-radius:16px;padding:16px 18px;margin-bottom:14px;font-size:15px}.ifc b{font-size:18px}.dark .ifc{background:#33260f;color:#f7cf8f;border-color:#6b4c17}.ifc2 h2{margin:0 0 6px;font-size:17px}
+@media(max-width:980px){.pm.talk{grid-template-columns:minmax(0,1fr)}}
+</style>`);
+  document.head.insertAdjacentHTML('beforeend', `<style>
+.pm{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:16px;align-items:start}.pmf,.pmv{display:grid;gap:18px;padding:22px}.pmv{position:sticky;top:16px;gap:14px;max-height:calc(100vh - 32px);overflow:auto}.pmv h2{margin:0;font-size:25px;letter-spacing:-.02em;line-height:1.15}.pm label.f{display:block;font-size:14px}.pm input:not([type=checkbox]),.pm select,.pm textarea{width:100%;margin-top:6px;min-height:44px;font-size:16px}
+.pml{display:block;font-size:14px;font-weight:600;margin-bottom:8px}.pml .muted{font-weight:400;font-size:13px}.pmc{display:flex;flex-wrap:wrap;gap:7px}.pmc button{border:1px solid var(--line);background:transparent;color:var(--ink);border-radius:11px;min-height:42px;padding:0 13px;font:500 14px var(--font);cursor:pointer}.pmc button:hover{border-color:var(--muted)}.pmc button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--bg,#fff)}.pmc button:focus-visible{outline:2px solid var(--brand);outline-offset:1px}.pmc.wk{display:grid;grid-template-columns:repeat(7,1fr)}.pmc.wk button{padding:0}.pmc.s button{min-height:36px;padding:0 11px;font-size:13.5px}.pmc .weak{background:#fff6e6;border-color:#e8b46a;color:#7a4300}.dark .pmc .weak{background:#33260f;color:#f7cf8f}.pmc .skip{opacity:.5;text-decoration:line-through}
+.pmn{margin:8px 0 0}.pmx{border-top:1px solid var(--line);padding-top:18px}.pmr{display:grid;grid-template-columns:minmax(0,1fr) 92px 122px 38px;gap:7px;align-items:center;margin-bottom:8px}.pm .pmr input,.pm .pmr select{margin:0}.pmr label{grid-column:span 2}.pm .pmr label input{margin-top:4px}.pmt summary{cursor:pointer;font-weight:600;font-size:14px;min-height:40px;display:flex;align-items:center;gap:8px}.pmt summary .muted{font-weight:400}.pmt summary::before{content:"";width:7px;height:7px;border:solid var(--muted);border-width:0 2px 2px 0;transform:rotate(-45deg);flex:none}.pmt[open]>summary::before{transform:rotate(45deg)}.pmm{display:grid;gap:14px;padding-top:8px}
+.pmw{display:flex;align-items:flex-end;gap:3px;height:112px}.pmw i{flex:1;min-width:0;height:100%;position:relative;display:flex;align-items:flex-end}.pmw b{display:block;width:100%;border-radius:4px;background:var(--brand);opacity:.38}.pmw .sy b{opacity:1}.pmw .ex b{background:var(--ink);opacity:1}.pmw u{position:absolute;bottom:5px;left:50%;width:6px;height:6px;margin-left:-3px;border-radius:50%;background:#fff;box-shadow:0 0 0 1.5px var(--ink)}.pmk{display:flex;gap:14px;flex-wrap:wrap;margin:-4px 0 0}.pmk span{display:inline-flex;align-items:center;gap:6px}.pmk i{width:10px;height:10px;border-radius:3px;background:var(--brand);opacity:.38}.pmk .sy{opacity:1}.pmk .ex{background:var(--ink);opacity:1}.pmk .dt{border-radius:50%;width:7px;height:7px;background:#fff;box-shadow:0 0 0 1.5px var(--ink);opacity:1}
+.pmo{display:grid;gap:2px;font-size:14px;padding:11px 13px;border-radius:12px;background:var(--fill)}.pmv .gdy .btn{justify-self:start}.pml7 div{display:grid;grid-template-columns:58px 1fr;gap:10px;padding:6px 0;border-top:1px solid var(--line);font-size:14px}.pml7.all{max-height:340px;overflow:auto}.pmgo{min-height:50px;font-size:16px;justify-content:center;width:100%}.pmv .pmgo{position:sticky;bottom:0;box-shadow:0 -10px 16px -4px var(--surface,#fff)}
+@media(max-width:980px){.pm{grid-template-columns:minmax(0,1fr)}.pmv{position:static;max-height:none}}@media(max-width:560px){.pmf,.pmv{padding:16px}.pmr{grid-template-columns:minmax(0,1fr) 84px 38px}.pmr input:first-child{grid-column:1/-1}.pmr select{grid-row:2;grid-column:1}.pmr input:nth-child(2){grid-row:2;grid-column:2}.pmr .iconbtn{grid-row:2;grid-column:3}.pmr label{grid-column:span 1}.pmr label+label{grid-column:span 2}.pmc.in{display:grid;grid-template-columns:1fr 1fr}}
+</style>`);
 }
 </script>
 </body>
