@@ -2732,16 +2732,17 @@ const r5 = x => Math.round(x / 5) * 5;
 const STEPS = {
   1: { n: 'Step 1', goal: '70%+',
     sys: { Cardio: 124, Pulm: 72, Renal: 91, GI: 101, Endo: 68, Repro: 85, Neuro: 120, Psych: 77, 'Heme/Onc': 83, Immuno: 60, Micro: 108, MSK: 81, Derm: 30, Biochem: 77, Nutrition: 158, 'Gen Path + Pharm': 45, Biostat: 68, Ethics: 67 },
-    tests: [['NBME 20', 0], ['NBME 21', 0], ['NBME 22', 0], ['NBME 23', 0], ['NBME 24', 0], ['NBME 25', 0], ['NBME 26', 0], ['NBME 27', 0], ['NBME 28', 1], ['NBME 29', 1], ['NBME 30', 1], ['NBME 31', 1], ['NBME 32', 1], ['NBME 33', 1], ['NBME 34', 1], ['UWSA 1', 0], ['UWSA 2', 0], ['Free 120', 1]], q: 1500 },
+    tests: [['NBME 20', 0], ['NBME 21', 0], ['NBME 22', 0], ['NBME 23', 0], ['NBME 24', 1], ['NBME 25', 1], ['NBME 26', 1], ['NBME 27', 1], ['NBME 28', 1], ['NBME 29', 1], ['NBME 30', 1], ['NBME 31', 1], ['NBME 32', 1], ['NBME 33', 1], ['NBME 34', 1], ['UWSA 1', 0], ['UWSA 2', 0], ['Free 120', 1]], q: 1500 },
   2: { n: 'Step 2 CK', goal: '70%+',
     sys: { Cardio: 12, Pulm: 9, GI: 11, Renal: 7, Endo: 7, 'Heme/Onc': 8, ID: 8, Neuro: 9, 'MSK + Rheum': 7, Psych: 8, OB: 8, Gyn: 5, Peds: 8, Derm: 4, Surgery: 6, Biostat: 5, 'Ethics + Safety': 6, Screening: 3 },
-    tests: [['NBME 9', 0], ['NBME 10', 0], ['NBME 11', 0], ['NBME 12', 0], ['NBME 13', 1], ['NBME 14', 1], ['NBME 15', 1], ['NBME 16', 1], ['NBME 17', 1], ['UWSA 1', 0], ['UWSA 2', 0], ['UWSA 3', 0], ['Amboss self-assessment', 0], ['Old Free 120', 0], ['Free 120', 1]], q: 2000 },
+    tests: [['NBME 9', 1], ['NBME 10', 1], ['NBME 11', 1], ['NBME 12', 1], ['NBME 13', 1], ['NBME 14', 1], ['NBME 15', 1], ['NBME 16', 1], ['NBME 17', 1], ['UWSA 1', 0], ['UWSA 2', 0], ['UWSA 3', 0], ['Amboss self-assessment', 0], ['Old Free 120', 0], ['Free 120', 1]], q: 2000 },
   3: { n: 'Step 3', goal: '70%+',
     sys: { Cardio: 12, Pulm: 9, 'GI + Nutrition': 11, Renal: 8, Endo: 8, 'Heme/Onc': 7, ID: 9, Neuro: 8, Psych: 8, OB: 6, 'Gyn + Male repro': 5, Peds: 8, 'MSK + Derm': 7, 'Biostat + Epi': 9, 'Ethics + Safety': 7 },
     tests: [['NBME 5', 0], ['NBME 6', 1], ['NBME 7', 1], ['UWSA 1', 0], ['UWSA 2', 0], ['Free 137', 1]], q: 1200, ccs: 60 }
 };
 // style: share of the day that is "system" questions while systems are being covered
 const STYLES = {
+  mine: ['Your way', .5],
   sys: ['One system at a time', 1], mix: ['System + a quarter random', .75], half: ['Half system, half random', .5],
   pair: ['One weak + one strong system, half random', .5], random: ['All random', 0]
 };
@@ -2754,7 +2755,7 @@ function newExam(step, date) {
 function newState(today, mode = '1') {
   const st = [...mode].map(Number), e = [newExam(st[0], add(today, 63))];
   if (st[1]) e.push(newExam(st[1], add(today, 63 + (st[1] === 2 ? 49 : 42))));
-  return { name: '', mode, exams: e, start: today, hWk: 6, hWe: 6, off: [0], min: 5, style: 'half', pace: '', save: 25, review: 1, testDay: '6', pair: false, session: '1', tmg: false, overlap: 0, rest: 2, away: [], note: '', over: { off: {}, test: {}, text: {} } };
+  return { name: '', mode, exams: e, start: today, hWk: 6, hWe: 6, off: [0], min: 5, style: 'mine', pace: '', save: 25, review: 2, testDay: '5', vend: '', sk: false, pair: false, session: '1', tmg: false, overlap: 0, rest: st[0] < 2 ? 7 : 2, away: [], note: '', over: { off: {}, test: {}, text: {} } };
 }
 
 function dayHours(S, d) {
@@ -2810,7 +2811,18 @@ function blocksFor(S, ex, total) {
   return weak.concat(strong).map(n => ({ n, q: q(n) }));
 }
 
+// things done alongside the main questions: so many a day, or spread to a finish date
+function sideFill(ex, study, from) {
+  const got = []; ex.res.filter(r => r.how === 'side').forEach(r => {
+    const q = Math.max(0, Math.round(+r.q || 0)); if (!q) return; let L = study; const by = r.by && r.by > from ? r.by : '';
+    if (r.from) L = L.filter(o => o.d >= r.from); if (by) L = L.filter(o => o.d <= by); const per = by ? 0 : Math.round(+r.per) || 20; let left = q;
+    L.forEach((o, k) => { const n = by ? Math.floor((k + 1) * q / L.length) - Math.floor(k * q / L.length) : Math.min(per, left); if (n > 0) { o.side.push({ n: r.n, q: n }); got.push({ o, n: r.n, q: n }); left -= n; } });
+    r.info = { days: by ? Math.min(L.length, q) : Math.ceil((q - left) / per), per: by ? (L.length ? Math.ceil(q / L.length) : 0) : per, end: (study.filter(o => o.side.some(x => x.n === r.n)).slice(-1)[0] || {}).d || '', left };
+  }); return got;
+}
+
 function planSeg(S, i, from, share, pre) {
+  if (S.style === 'mine') { if (S.exams[i].step < 3 && !share && !pre) return planMine(S, i, from); S = { ...S, style: 'half' }; }
   const ex = S.exams[i], to = ex.date, D = {}, T = diff(from, to), tests = placeTests(S, ex, from, to);
   const list = []; for (let k = 0; k < T; k++) list.push(add(from, k));
   let rev = 0;
@@ -2828,13 +2840,7 @@ function planSeg(S, i, from, share, pre) {
   let sysT = Math.round(sysAll * (1 - save) * STYLES[S.style][1]), rnd = pool('sys') - sysT + pool('rand'), inc = pool('inc');
   const total = Math.max(0, sysT + rnd + inc - pre), full = sysT + rnd + inc;
   { let p = pre, c = Math.min(p, rnd); rnd -= c; p -= c; c = Math.min(p, sysT); sysT -= c; p -= c; inc -= Math.min(p, inc); }
-  // things done alongside the main questions: so many a day, or spread to a finish date
-  let sideQ = 0; ex.res.filter(r => r.how === 'side').forEach(r => {
-    const q = Math.max(0, Math.round(+r.q || 0)); if (!q) return; let L = study; const by = r.by && r.by > from ? r.by : '';
-    if (r.from) L = L.filter(o => o.d >= r.from); if (by) L = L.filter(o => o.d <= by); const per = by ? 0 : Math.round(+r.per) || 20; let left = q;
-    L.forEach((o, k) => { const n = by ? Math.floor((k + 1) * q / L.length) - Math.floor(k * q / L.length) : Math.min(per, left); if (n > 0) { o.side.push({ n: r.n, q: n }); left -= n; sideQ += n; } });
-    r.info = { days: by ? Math.min(L.length, q) : Math.ceil((q - left) / per), per: by ? (L.length ? Math.ceil(q / L.length) : 0) : per, end: (study.filter(o => o.side.some(x => x.n === r.n)).slice(-1)[0] || {}).d || '', left };
-  });
+  const sideQ = sideFill(ex, study, from).reduce((a, x) => a + x.q, 0);
   const mine = hours * (1 - share), need = (total + sideQ) * S.min / 60 + (+ex.ccs || 0) / 3, use = mine ? need / mine : total ? 9 : 0;
   // hours the other exam gets inside this one ("together")
   let bPool = share && S.exams[1] ? Math.min(S.exams[1].res.reduce((a, r) => a + (+r.q || 0), 0), Math.round(hours * share * 60 / S.min)) : 0; const bTotal = bPool;
@@ -2892,6 +2898,102 @@ function build(S) {
   return { segs, days };
 }
 
+/* ---------- Dr. Karim's own way (Step 1 and Step 2) ----------
+   videos one system at a time with must-know questions + a mix of what is finished, every system again in a week,
+   random blocks with a test every 2 weeks (old ones first), 2 review days, 3 days on the weakest system, incorrects at the end */
+const VID = { Neuro: 5.3, Cardio: 4.7, Pulm: 4, Renal: 4.1, Psych: 3.1, Endo: 3.3, GI: 6.1, Repro: 3.9, Immuno: 2.2, 'Heme/Onc': 4.4, 'Gen Path + Pharm': 4.5, Micro: 5.7, MSK: 4.6, Derm: 1.2, Biochem: 6.2, Nutrition: 0, Biostat: 3, Ethics: 2.3 };
+const AGAIN = [['Neuro', 'Psych'], ['Cardio', 'Renal'], ['Pulm', 'GI'], ['Endo', 'Repro'], ['Heme/Onc', 'Immuno'], ['Micro', 'Gen Path + Pharm'], ['MSK', 'Derm', 'Biochem']];
+const S2WAY = [['OB', 2], ['Gyn', 1], ['Screening', 1], ['Surgery', 3], ['Peds', 2], ['Cardio', 2], ['Renal', 1], ['Endo', 1], ['GI', 1], ['Pulm', 1], ['Heme/Onc', 1], ['Neuro', 1], ['ID', 1], ['MSK + Rheum', .5], ['Derm', .5], ['Psych', 1], ['Biostat', .5], ['Ethics + Safety', .5]];
+const SK = [['Micro', 'Staph aureus|Staph epidermidis + saprophyticus|Strep pyogenes (GAS)|Strep agalactiae (GBS)|Strep pneumoniae + viridans|Enterococcus'], ['Pharm', 'Penicillin|Anti-staph penicillins|Ampicillin, amoxicillin, piperacillin|Cephalosporins|Carbapenems + monobactams|Vancomycin'], ['Micro', 'Haemophilus influenzae|Bordetella|Legionella|Mycoplasma|Pseudomonas|Corynebacterium diphtheriae'], ['Pharm', 'Macrolides|Tetracyclines'], ['Micro', 'E. coli|Proteus|Klebsiella, Enterobacter, Serratia|Salmonella|Shigella|Yersinia enterocolitica|Campylobacter|Vibrio|Helicobacter|Clostridium difficile'], ['Pharm', 'Aminoglycosides|TMP-SMX|Fluoroquinolones|Metronidazole|Clindamycin|Linezolid|Daptomycin|Chloramphenicol'], ['Micro', 'Clostridium tetani|Clostridium botulinum|Clostridium perfringens|Bacillus anthracis + cereus|Listeria|Neisseria overview|Neisseria meningitidis|Neisseria gonorrhoeae|Chlamydia|Treponema|Gardnerella|Borrelia|Rickettsia|Leptospira|Bartonella|Brucella|Francisella|Pasteurella|Coxiella|Actinomyces|Nocardia|M. leprae|M. tuberculosis'], ['Pharm', 'TB drugs'], ['Micro', 'Candida|Aspergillus|Cryptococcus|Mucor|Pneumocystis|Histoplasma|Blastomyces|Coccidioides|Paracoccidioides|Sporothrix|Malassezia|Dermatophytes'], ['Pharm', 'Amphotericin + flucytosine|Azoles|Griseofulvin, terbinafine, echinocandins'], ['Micro', 'HSV 1 + 2|VZV|EBV|CMV|HHV-6|HHV-8|HPV|Polyomavirus|Adenovirus|Parvovirus B19|Poxvirus|Hepatitis A|Hepatitis B|Hepatitis C + flaviviruses|HIV'], ['Pharm', 'HIV: NRTIs + NNRTIs|HIV: protease, fusion + integrase inhibitors|Acyclovir, valacyclovir, famciclovir|Ganciclovir, foscarnet, cidofovir|Hepatitis antivirals'], ['Micro', 'Influenza|Paramyxoviruses|Rhinovirus|Coronavirus|Polio + picornavirus overview|Coxsackie A + B|Norovirus|Rotavirus|Rabies|Togaviruses|Bunyavirus|Arenavirus|Filovirus|Giardia|Entamoeba|Cryptosporidium|Toxoplasma|Naegleria|Trypanosoma brucei|Trypanosoma cruzi|Plasmodium|Babesia|Leishmania|Trichomonas|Intestinal nematodes|Tissue nematodes|Cestodes|Trematodes'], ['Pharm', 'Anti-parasitics|Antiarrhythmics, class I|Antiarrhythmics, classes II to IV|SSRIs + SNRIs|TCAs + MAOIs|Typical antipsychotics|Atypical antipsychotics|Lithium + mood stabilizers']].flatMap(([k, l]) => l.split('|').map(n => [k, n]));
+const lab = n => n === 'Biochem' ? 'Biochem + Nutrition' : n;
+
+function planMine(S, i, from) {
+  const ex = S.exams[i], one = ex.step === 1, to = ex.date, T = diff(from, to), D = {}, list = []; for (let k = 0; k < T; k++) list.push(add(from, k));
+  const H = d => dayHours(S, d), can = d => d >= from && d < add(to, -1) && H(d) > 0;
+  const R = ex.res.filter(r => ['sys', 'rand'].includes(r.how) && +r.q > 0), A = R.find(r => r.how === 'sys') || R[0] || { n: 'QBank', q: 0 }, B = R.find(r => r !== A), rest = R.filter(r => r !== A && r !== B);
+  const nA = A.n || 'QBank', nB = B ? B.n || 'QBank' : '', mk = /synapse/i.test(nA) ? ', must-know' : '', em = one && /uworld|\buw\b/i.test(nB) ? ', easy + medium' : '', REV = ': review every explanation, right and wrong';
+  let a = R.filter(r => r === A).reduce((s, r) => s + +r.q, 0), b = (B ? +B.q : 0) + rest.reduce((s, r) => s + +r.q, 0); const a0 = a, b0 = b; let wrong = r5(a * .33), doneBy = null;
+  const top = +ex.pace || +S.pace || (B ? 50 : 40), rev = Math.max(0, +S.review), day = h => +ex.pace || +S.pace || Math.max(20, Math.min(top, r5(h * 10)));
+  for (const d of list) D[d] = { d, seg: i, kind: H(d) ? 'q' : 'off', h: H(d), w: 0, q: 0, sys: [], rnd: 0, inc: 0, redo: 0, again: 0, side: [], b: 0, ccs: 0, tests: [], ph: '', items: [] };
+  if (D[add(to, -1)]) D[add(to, -1)].kind = 'rest';
+  const back = (d, w) => { let k = 0; while (k++ < 10 && !(can(d) && (w === '' || wd(d) === +w || k > 7))) d = add(d, -1); return can(d) ? d : null; };
+  /* 1. the systems */
+  const sys = Object.keys(STEPS[ex.step].sys), did = ex.skip.filter(n => n !== 'Nutrition').map(lab), sd = list.filter(can), room = Math.max(1, Math.floor(sd.length * (T > 120 ? .3 : .42)));
+  const ord = L => L.filter(x => ex.weak.includes(x[0])).concat(L.filter(x => !ex.weak.includes(x[0])));
+  const first = [];                                                   // one entry a day: { t: what to watch, s: [systems], x: extra day }
+  let vH = 0, tight = 1, crash = 0;
+  if (one) {
+    const L = ord(Object.entries(VID).filter(([n, h]) => h && !ex.skip.includes(n) && sys.includes(n))), sum = L.reduce((s, x) => s + x[1], 0), h = sd.length ? sd.slice(0, room).reduce((s, d) => s + H(d), 0) / Math.min(room, sd.length) : 6;
+    const extra = L.filter(x => ex.weak.includes(x[0])).slice(0, 2).map(x => x[0]), end = S.tmg && S.vend > from ? sd.filter(d => d <= S.vend).length : 1e3, max = Math.max(1, Math.min(room, end) - extra.length), want = S.tmg ? Math.max(1.5, Math.min(3.2, h * .4)) : Math.max(sum / 18, 2.5);
+    const cut = q => { const out = []; let c = null, r = 0; L.forEach(([n, hh]) => { let m = hh, k = 0; while (m > .01) { if (!c || r < .5) { c = { t: [], s: [], h: 0 }; out.push(c); r = q; } let t = Math.min(m, r); if (m - t < .5) t = m; c.t.push([n, k, t === m]); c.s.push(n); c.h += t; r -= t; m -= t; k++; } if (extra.includes(n)) { out.push({ x: n, t: [], s: [n], h: 0 }); c = null; } }); return out; };
+    let q = Math.max(want, sum / max), o = sum ? cut(q) : []; while (o.length > max + extra.length && q < 40) o = cut(q *= 1.04); vH = o.length ? Math.max(...o.map(x => x.h)) : 0; tight = S.tmg && h ? vH / Math.max(3.8, h * .55) : 1; first.push(...o);
+  } else {
+    let L = ord(S2WAY.filter(x => !ex.skip.includes(x[0]))).map(([n, d]) => [n, d + (ex.weak.includes(n) ? 1 : 0)]); crash = S.tmg && T > 45 ? 6 : 0;
+    if (crash) for (let k = 0; k < crash; k++) { const s = L.slice(Math.round(k * L.length / crash), Math.round((k + 1) * L.length / crash)).map(x => x[0]); if (s.length) first.push({ v: 1, t: [], s, h: 3 }); }
+    const tot = L.reduce((s, x) => s + x[1], 0), n = Math.min(Math.round(tot), Math.max(1, room - first.length)); for (let k = 0; k < n; k++) { const x0 = k * tot / n, x1 = (k + 1) * tot / n; let p = 0; const s = L.filter(([, d]) => { const y = p; p += d; return y < x1 - .01 && p > x0 + .01; }).map(x => x[0]); first.push({ t: [], s, h: 0 }); }
+  }
+  const after = sd.length - first.length, round = one && after >= 32 && did.length + first.length > 6 ? AGAIN.map(g => g.filter(n => sys.includes(n))) : [];
+  const zero = sd[first.length + round.length] || add(to, -2), c1 = sd[first.length - 1], c2 = sd[first.length + round.length - 1];
+  /* 2. the tests: counted back from the exam */
+  const on = ex.tests.filter(t => t.on).map(t => t.n), fin = on.filter(isFinal).slice(-1)[0], fix = n => S.over.test[ex.step + '|' + n], at = {}; let left = [];
+  if (fin && !fix(fin)) { const d = T > 14 && back(add(to, -5), ''); d ? at[d] = [fin] : left.push(fin); }
+  let auto = on.filter(n => n !== fin && !fix(n)); { const w = S.testDay === '' ? '' : S.testDay, slots = []; let d = back(add(to, T > 30 ? -9 : -7), w), g = one ? 7 : 14; while (d && d >= zero && slots.length < 40) { if (!at[d] && !slots.includes(d)) slots.push(d); d = back(add(d, -g), w); g = 14; }
+    if (slots.length < Math.min(3, auto.length)) { slots.length = 0; d = back(add(to, -7), ''); while (d && d >= (zero < d ? zero : d) && slots.length < 3) { if (!at[d] && !slots.includes(d)) slots.push(d); d = back(add(d, -7), ''); if (!d || d < zero) break; } }
+    while (auto.length && auto.length > slots.length) left.push(...auto.splice(Math.max(0, Math.min(auto.length - 1, Math.floor((auto.length - 1) / 2))), 1));
+    const k = auto.length > 1 ? Math.floor((slots.length - 1) / (auto.length - 1)) : 1; auto.slice().reverse().forEach((n, j) => { const s = slots[j < 2 || k < 2 ? j : Math.min(slots.length - 1, 1 + (j - 1) * k)]; at[s] = (at[s] || []).concat(n); }); }
+  for (const n of on) { const f = fix(n); if (f && f >= from && f < to) (at[f] = at[f] || []).push(n); else if (f) left.push(n); }
+  /* 3. every day */
+  const seen = new Map(), fd = did.slice(); let tick = 0, rv = 0, since = 9, last = '', ph = 0, sk = one && S.sk ? SK.slice() : [], qs = [];
+  const mix = () => { tick++; const g = fd.map((n, k) => [n, seen.has(n) ? seen.get(n) : -1, k]).sort((x, y) => x[1] - y[1] || x[2] - y[2]).slice(0, fd.length > 3 ? 4 : 3).map(x => x[0]); g.forEach(n => seen.set(n, tick)); return g; };
+  const useA = n => { const x = Math.min(n, a); a -= x; return x; }, useB = n => { const x = Math.min(n, b); b -= x; return x; };
+  const MISS = 'Write your misses in Missed Qs, and make 1 or 2 flashcards per missed question (micro, pharm and pathology only)', endWk = T > 21 ? add(to, -6) : '9';
+  let n1 = 0;
+  for (const d of list) {
+    const o = D[d], put = (t, y, k) => o.items.push([t, y, k]); if (o.kind === 'rest') { put('Light day: ID and route ready, sleep early', 'Study', 0); continue; }
+    if (at[d]) { o.kind = 'test'; o.tests = at[d]; last = at[d].join(' + '); put(last + (one ? '' : ' (Step 2') + (one ? ' (' : ', ') + 'timed, full length)', 'Exam', 0); rv = at[d].every(isFinal) ? Math.min(1, rev) : rev; since = 0; continue; }
+    if (o.kind === 'off') continue; o.w = o.h; const Q = day(o.h), late = d >= endWk;
+    const tail = () => { if (sk.length && d > (c1 || '')) { const g = sk.splice(0, 3), by = {}; g.forEach(([k, n]) => (by[k] = by[k] || []).push(n)); put('Sketchy, end of the day: ' + Object.entries(by).map(([k, l]) => k + ': ' + l.join(' · ')).join(' · '), 'Study', 6); o.sk = g.length; } if (one && d > (c1 || '')) put('Flashcards: the cards due today, pharm drugs and micro first', 'Study', 7); put(MISS, 'Study', 9); };
+    if (rv > 0) { rv--; o.kind = 'review'; o.revLast = !rv; put(`Review the practice test, ${last}${one ? '' : ' (Step 2)'}: ` + (rev < 2 || late ? 'every incorrect and flagged question' : rv ? 'first half, every incorrect and flagged question' : 'second half, then list your 2 weakest systems'), 'Study', 0); if (late && one) put('NBME image files', 'Study', 1); tail(); continue; }
+    since++;
+    const F = first[n1], G = !F && round[n1 - first.length]; n1++;
+    const blk = (n, s, who, x, k) => { if (n > 0) put(`${n} Qs ${s} (${who}${x})${REV}`, 'Qbank', k); };
+    if (F || G) {
+      o.ph = 'sys'; const s = (F ? F.s : G).map(lab).join(' + ');
+      if (F) {
+        const w = [S.hy !== false && 'HY slides', (one || F.v) && S.tmg && 'crash course video'].filter(Boolean).join(' + '), t = F.t.map(([n, k, e]) => lab(n) + (k || !e ? (e ? ' (last part)' : k ? ' (next part)' : ' (first part)') : '')).join(' + ');
+        o.vid = F.x ? 'extra day' : t || s; if (F.x) put(`Extra day on ${lab(F.x)}: go over the weak parts in the HY slides`, 'Study', 0); else if (w) put(`The Match Guy ${one ? '' : 'Step 2 '}${w}: ${t || s}${one && S.tmg ? ` (about ${Math.max(1, Math.round(F.h * 2) / 2)} h)` : ''}`, 'Study', 0);
+        const m = F.v ? [] : mix(), t1 = F.v ? Math.min(20, Q) : !m.length ? (B ? r5(Q * .6) : Q) : one ? r5(Q * .4) : B ? r5(Q * .7) : Q, tm = F.v || !one || !m.length ? 0 : B ? r5(Q * .2) : Q - t1, tb = F.v || !B ? 0 : Q - t1 - tm;
+        const q1 = useA(t1), q2 = useA(tm), q3 = useB(tb), ms = 'mix of ' + m.join(' + ');
+        o.sys = [{ n: s, q: q1, first: !F.x }]; o.rnd = q2; if (q3) o.side.push({ n: nB, q: q3 }); o.again = Q > t1 + tm + tb ? 0 : t1 + tm + tb - q1 - q2 - q3;
+        blk(q1, s, nA, mk, 2); blk(q2, ms, nA, mk, 3); blk(q3, F.x || !m.length ? s : ms, nB, em, 4); blk(o.again, 'second time: ' + s, nA, ', timed', 5);
+        if (one || !F.v) F.t.length ? F.t.forEach(([n, , e]) => { if (e && !fd.includes(lab(n))) fd.push(lab(n)); }) : F.s.forEach(n => { if (!first.slice(n1).some(z => !z.v && !z.x && z.s.includes(n)) && !fd.includes(lab(n))) fd.push(lab(n)); });
+      } else { put('HY slides, fast second look: ' + s, 'Study', 0); const q1 = useA(B ? r5(Q * .6) : Q), q3 = B ? useB(Q - r5(Q * .6)) : 0; o.sys = [{ n: s, q: q1 }]; if (q3) o.side.push({ n: nB, q: q3 }); o.again = Math.max(0, Q - q1 - q3); blk(q1, s, nA, ', timed', 1); blk(q3, s, nB, em + ', timed', 2); blk(o.again, 'second time: ' + s, nA, ', timed', 3); }
+    } else if (late && one) { if (diff(d, to) <= 4) put('Rapid review: your Missed Qs list, formulas and the NBME image files', 'Study', 1); else { put('Biostatistics: HY slides and every formula', 'Study', 0); o.redo = 20; put(`20 Qs Biostat + Ethics (${nA}, timed): redo and write down why`, 'Qbank', 1); } tail(); continue; }
+    else {
+      o.ph = 'rnd'; const who = since <= 3 && last && !/free/i.test(last) ? 'your weakest system on ' + last : 'random'; let qa = B ? Math.max(Math.min(Q, 5), r5(Q * .6)) : Q;
+      if (a > 0) { const x = useA(a < qa + 5 ? a : qa); o.rnd = x; blk(x, 'random', nA, ', unused, timed', 0); if (a <= 0 && !doneBy) doneBy = d; }
+      else if (wrong > 0) { o.redo = qa; wrong -= qa; put(`${qa} Qs incorrects (${nA}, timed): redo and write down why`, 'Qbank', 0); }
+      else { qa = Math.max(Math.min(Q, 5), r5(Q * (B ? .4 : .5))); o.redo = qa; put(`${qa} Qs incorrects + flagged (${nA}, timed): redo and write down why`, 'Qbank', 0); if (!B) { o.again = Q - qa; blk(o.again, who === 'random' ? 'second time, random' : who, nA, ', timed', 1); } }
+      if (B) { const q3 = useB(Q - qa); if (q3) { o.side.push({ n: nB, q: q3 }); blk(q3, who, nB, em + ', timed', 1); } else { o.again = Q - qa; blk(Q - qa, who === 'random' ? 'second time, random' : who, nA, ', timed', 1); } }
+    }
+    tail(); if (o.kind === 'q') qs.push(o);
+  }
+  const all = list.map(d => D[d]); sideFill(ex, all.filter(o => o.kind === 'q'), from).forEach(x => x.o.items.push([`${x.q} Qs ${x.n} (timed)${REV}`, 'Qbank', 5]));
+  if (S.session === 'nbme') all.forEach(o => { if (o.revLast) o.session = true; }); else if (+S.session) { let next = add(from, 7 * S.session); for (const o of all) if (o.d >= next && o.h && !['test', 'rest'].includes(o.kind)) { o.session = true; next = add(o.d, 7 * S.session); } }
+  all.forEach(o => { if (o.session) o.items.push(['Session with Dr. Karim', 'Session', 8]); });
+  const td = Object.keys(at).filter(d => D[d]).sort(), nb = td.filter(d => !at[d].every(isFinal)), fw = add(to, -7), phases = [], P = (k, n, x, y) => x && y && x <= y && phases.push({ k, n, from: x, to: y });
+  P('sys', one ? (S.tmg ? 'Videos, system by system' : 'System by system') : 'System by system', first.length ? from : '', c1 && c1 < fw ? c1 : add(fw, -1)); if (round.length) P('sys', 'All systems again', add(c1, 1), c2); P('rnd', 'Random + practice tests', c2 ? add(c2, 1) : from, add(fw, -1)); P('fin', T > 7 ? 'Final week' : 'Until the exam', fw > from ? fw : from, add(to, -1));
+  const tt = o => o.q + o.redo + o.again, med = l => l.length ? l.sort((x, y) => x - y)[l.length >> 1] : 0; all.forEach(o => { o.q = o.sys.reduce((s, x) => s + x.q, 0) + o.rnd; }); const full = o => tt(o) + o.side.reduce((s, x) => s + x.q, 0), we = o => [0, 6].includes(wd(o.d));
+  const msg = [vH > .4 && S.tmg ? `About ${Math.round(vH * 2) / 2} hours of video a day until ${c1}` : '', doneBy ? `the unused ${nA} questions last until ${doneBy}, then incorrects` : a > 0 && a0 ? `${a} ${nA} questions stay unused` : '', sk.length ? `${sk.length} Sketchy videos do not fit` : ''].filter(Boolean);
+  return { ex, i, from, to, T, D, list, mine: true, msg, spare: 0, enough: top, unfinished: a, doneBy, total: a0 + b0, full: a0 + b0, pre: 0, sideQ: 0, bTotal: 0, hours: qs.reduce((s, o) => s + o.w, 0), need: 0, use: tight > 1 ? tight : .8, tests: at, testDays: td, left, blocks: [], phases, qDay: med(qs.filter(o => !we(o)).map(full)) || med(qs.map(full)), qWe: med(qs.filter(we).map(full)), bDay: 0, ccsDay: 0, studyDays: sd.length, decide: nb.length ? nb[nb.length - 1] : null, cap: a0 + b0 };
+}
+/* what he agrees with every Step 1 student: old test first when a new one is below 68, no exam below 70 */
+function rules(S, day) {
+  const e = S.exams.find(e => +e.step === 1); if (!e || S.style !== 'mine') return [];
+  const N = e.tests.filter(t => t.on && /^NBME/.test(t.n)).map(t => t.n), old = e.tests.filter(t => !t.on && !t.done && /^NBME/.test(t.n)).map(t => t.n), last = N.pop(); if (!last) return [];
+  return N.slice(-2).map((t, k) => ({ id: 'm' + k, at: day, t, c: 'below', p: 68, push: false, days: 14, inc: true, n: 20, old: old[k] || '', x: 'if the old one improves we go on, if not the exam moves 2 weeks' })).concat({ id: 'm9', at: day, t: last, c: 'below', p: 70, push: false, days: 14, inc: false, n: 20, old: '', x: 'do not sit yet, message Dr. Karim and we move the exam' });
+}
+
 // Smallest exam date that makes the questions fit the hours
 function fitDate(S, i) {
   const c = JSON.parse(JSON.stringify(S)), base = c.exams.map(e => e.date);
@@ -2902,7 +3004,7 @@ function fitDate(S, i) {
   return null;
 }
 
-return { build, newState, newExam, fitDate, add, diff, STEPS, STYLES, wd };
+return { rules, build, newState, newExam, fitDate, add, diff, STEPS, STYLES, wd };
 })();
 /* =====================================================================
    v31: add a student and make the plan on one page (also the Plan builder tab): exam "within N months" or a date, Step 1 then Step 2
@@ -2913,15 +3015,15 @@ return { build, newState, newExam, fitDate, add, diff, STEPS, STYLES, wd };
   const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], inDate = (d, m) => addDays(d, Math.round(m * 30.44)), good = d => /^\d{4}-\d\d-\d\d$/.test(d || '') && !isNaN(parseIso(d));
   let P = null, F = null;                                             // F = the form, P = the plan it makes
   const dates = f => { const s = f.s; s.exams.forEach((e, i) => { if (e.in) e.date = inDate(i ? s.exams[0].date : s.start, e.in); }); };
-  function blank(mode, name) { const s = PE.newState(today(), mode || '1'); s.session = '0'; s.hy = true; s.hWk = 6; s.hWe = 6; s.exams.forEach((e, i) => { e.in = i ? 3 : 6; e.res[0].n = 'Synapse QBank'; }); s.ifs = []; const f = { s, name: name || '', phone: '', note: '', move: true, step: 'talk', talk: {}, notes: [] }; dates(f); return f; }
-  function setMode(m) { const o = F.s; if (o.mode === m) return; const keep = {}; o.exams.forEach(e => keep[e.step] = e); const n = blank(m).s; n.exams = n.exams.map((e, i) => { const k = keep[e.step]; return k ? { ...k, in: k.in ? (i ? (k.in > 6 ? 3 : k.in) : k.in) : 0 } : e; }); F.s = { ...o, mode: m, exams: n.exams }; if (F.s.exams[1] && !F.s.exams[1].in && F.s.exams[1].date <= F.s.exams[0].date) F.s.exams[1].in = 3; dates(F); }
+  function blank(mode, name) { const s = PE.newState(today(), mode || '1'); s.session = '0'; s.hy = true; s.hWk = 6; s.hWe = 6; s.exams.forEach((e, i) => { e.in = i ? 3 : 6; e.res[0].n = +e.step === 2 ? 'Synapse Step 2 QBank' : 'Synapse QBank'; e.res[0].q = { 1: 1519, 2: 1546 }[e.step] || e.res[0].q; if (+e.step === 1) e.res.push({ n: 'UWorld', q: 2000, how: 'rand' }); }); s.ifs = PE.rules(s, today()); const f = { s, name: name || '', phone: '', note: '', move: true, step: 'talk', talk: {}, notes: [] }; dates(f); return f; }
+  function setMode(m) { const o = F.s; if (o.mode === m) return; const keep = {}; o.exams.forEach(e => keep[e.step] = e); const n = blank(m).s; n.exams = n.exams.map((e, i) => { const k = keep[e.step]; return k ? { ...k, in: k.in ? (i ? (k.in > 6 ? 3 : k.in) : k.in) : 0 } : e; }); F.s = { ...o, mode: m, exams: n.exams }; if (!(o.ifs || []).some(x => !/^m\d$/.test(x.id))) F.s.ifs = PE.rules(F.s, today()); if (F.s.exams[1] && !F.s.exams[1].in && F.s.exams[1].date <= F.s.exams[0].date) F.s.exams[1].in = 3; dates(F); }
   /* what the engine sees: a test done before is a redo, a later QBank runs from its start date to a week before the exam */
   const tn = t => t.n + (t.done ? ' (redo)' : '');
   function view(s) { const c = JSON.parse(JSON.stringify(s)); c.exams.forEach((e, i) => { e.tests.forEach(t => { t.n = tn(t); }); const a = i ? addDays(c.exams[0].date, 1) : c.start; e.res.forEach(r => { if (r.how === 'later') { r.how = 'side'; r.from = r.from > a && r.from < e.date ? r.from : addDays(a, Math.round(daysBetween(a, e.date) / 2)); r.by = addDays(e.date, -7) > r.from ? addDays(e.date, -7) : ''; } else r.from = ''; }); }); return c; }
   const laterFrom = i => { const s = F.s, a = i ? addDays(s.exams[0].date, 1) : s.start; return addDays(a, Math.round(daysBetween(a, s.exams[i].date) / 2)); };
 
   /* ---------- the talk before the plan ---------- */
-  const ASK0 = [['before', 'Have you taken it before? How did it go?', ['First time', 'Second attempt']], ['why', 'Why this date? Does anything depend on it?', ['Match deadline', 'School deadline', 'Flexible']], ['did', 'What have you finished so far?', []], ['content', 'How is your content base?', ['Strong', 'Needs a review', 'Starting from zero']], ['how', 'How do you go through a block?', ['Timed', 'Tutor mode', 'Reads only the incorrects', 'Reads everything']], ['time', 'Do you finish blocks on time?', ['Yes', 'Just about', 'No']], ['cards', 'Do you use flashcards?', ['Every day', 'Sometimes', 'No']], ['busy', 'Work, school or rotations?', ['Free, only studying', 'School', 'Rotations', 'Working']], ['away', 'Any trips or busy weeks before the exam?', ['No']], ['worry', 'What worries you the most?', ['Timing', 'Forgetting', 'Long questions', 'Anxiety']], ['meet', 'How often do you want to meet?', ['Every week', 'Every 2 weeks', 'After each NBME']]];
+  const ASK0 = [['before', 'Have you taken it before? How did it go?', ['First time', 'Second attempt']], ['why', 'Why this date? Does anything depend on it?', ['Match deadline', 'School deadline', 'Flexible']], ['did', 'What have you finished so far?', []], ['videos', 'Which videos are you watching, and when does your access end?', []], ['content', 'How is your content base?', ['Strong', 'Needs a review', 'Starting from zero']], ['how', 'How do you go through a block?', ['Timed', 'Tutor mode', 'Reads only the incorrects', 'Reads everything']], ['review', 'How long do 20 questions take you with the review?', []], ['time', 'Do you finish blocks on time?', ['Yes', 'Just about', 'No']], ['cards', 'Do you use flashcards?', ['Every day', 'Sometimes', 'No']], ['busy', 'Work, school or rotations?', ['Free, only studying', 'School', 'Rotations', 'Working']], ['away', 'Any trips or busy weeks before the exam?', ['No']], ['worry', 'What worries you the most?', ['Timing', 'Forgetting', 'Long questions', 'Anxiety']], ['meet', 'How often do you want to meet?', ['Every week', 'Every 2 weeks', 'After each NBME']]];
   const asks = () => { const m = store.get('sp:ask') || {}; return ASK0.filter(a => !(m.off || []).includes(a[0])).concat((m.own || []).map(q => ['q:' + q, q, []])); };
   const label = k => k.startsWith('q:') ? k.slice(2) : (ASK0.find(a => a[0] === k) || [, k])[1];
   function talkText() { const L = Object.entries(F.talk).filter(([, v]) => v && v.trim()).map(([k, v]) => `• ${label(k)} → ${v.trim().replace(/\s*\n\s*/g, ' / ')}`).concat(F.notes.map(n => `• ${n.pub ? 'Note for the student' : 'Note'} → ${n.t.replace(/\s*\n\s*/g, ' / ')}`)); return L.length ? `=== Talk, ${fs(today())} ===\n${L.join('\n')}\n=== end ===` : ''; }
@@ -2967,6 +3069,7 @@ return { build, newState, newExam, fitDate, add, diff, STEPS, STYLES, wd };
   function rows() {
     const out = [], s = F.s, nm = (e, h) => e.res.filter(r => h.includes(r.how) && +r.q).map(r => r.n).join(' + ') || (e.res[0] || {}).n || 'QBank', put = (d, text, type, order) => out.push({ date: d, text: String(text).slice(0, 480), type, order });
     P.days.forEach(o => {
+      if (o.items) return o.items.forEach(x => put(o.d, x[0], x[1], x[2]));
       if (o.kind === 'exam') return put(o.d, o.exam + ' exam', 'Exam', 0); if (o.kind === 'off' || o.gap) return;
       const e = s.exams[o.seg]; let k = 0; if (o.kind === 'rest') return put(o.d, 'Light day: formulas, ID and route ready, sleep early', 'Study', 0);
       if (o.kind === 'test') { put(o.d, (o.tests.join(' + ') + ' (timed, full length)').replace(') (timed', ', timed'), 'Exam', 0); return; }
@@ -3000,17 +3103,17 @@ return { build, newState, newExam, fitDate, add, diff, STEPS, STYLES, wd };
     <div class="gd2">${hoursHtml()}</div>
     <div><b class="pml">Days off</b>${offHtml()}</div>
     ${s.exams.map((e, i) => `<div class="pmx"><b class="pml">Questions left${two ? ', ' + STEPS[e.step].n : ''}</b>${e.res.map((r, k) => `<div class="pmr"><input type="text" data-pr="${i}.${k}.n" value="${esc(r.n)}" aria-label="Source"><input type="number" min="0" data-pr="${i}.${k}.q" value="${r.q}" aria-label="Questions left"><select data-pr="${i}.${k}.how" aria-label="How to do it">${opt([['sys', 'By system'], ['rand', 'Random'], ['inc', 'At the end'], ['side', 'Alongside'], ['later', 'Later on']], r.how)}</select><button type="button" class="iconbtn" data-pm="rx" data-v="${i}.${k}" aria-label="Remove ${esc(r.n)}">✕</button>${r.how === 'side' ? `<label class="small muted">so many a day<input type="number" min="1" max="200" data-pr="${i}.${k}.per" value="${r.by ? '' : r.per || 20}"></label><label class="small muted">or done by<input type="date" data-pr="${i}.${k}.by" value="${r.by || ''}"></label>` : r.how === 'later' ? `<label class="small muted">starts on<input type="date" data-pr="${i}.${k}.from" value="${r.from || laterFrom(i)}"></label>` : ''}</div>`).join('')}<div class="row" style="gap:16px"><button type="button" class="linkbtn small" data-pm="ra" data-v="${i}">+ Another source</button><button type="button" class="linkbtn small" data-pm="rl" data-v="${i}">+ Second QBank later on</button></div>
-      <b class="pml" style="margin-top:14px">Weak systems${two ? ', ' + STEPS[e.step].n : ''} <span class="muted">tap once: goes first. Twice: leave it out</span></b>${sysHtml(e, i)}
+      <b class="pml" style="margin-top:14px">Weak systems${two ? ', ' + STEPS[e.step].n : ''} <span class="muted">tap once: goes first. Twice: ${s.style === 'mine' && +e.step < 3 ? 'already covered, it goes to the mixed questions' : 'leave it out'}</span></b>${sysHtml(e, i)}
       <details class="pmt"><summary>Practice tests <span class="muted">${e.tests.filter(t => t.on).length} in the plan</span></summary><div class="pmc s">${e.tests.map((t, k) => `<button type="button" data-pm="tst" data-v="${i}.${k}" aria-pressed="${!!t.on}">${t.done ? 'Redo ' : ''}${esc(t.n)}${t.done && t.score ? ` · ${esc(t.score)}` : ''}</button>`).join('')}</div></details></div>`).join('')}
     ${ifsHtml()}
     <details class="pmt" data-more${F.more ? ' open' : ''}><summary>More</summary><div class="pmm"><div class="gd2"><label class="f">Starts<input type="date" data-ps="start" value="${s.start}" min="${today()}"></label>${s.exams.map((e, i) => `<label class="f">Questions a day${two ? ', ' + STEPS[e.step].n : ''}<input type="number" min="0" max="195" data-pe="${i}.pace" value="${e.pace || ''}" placeholder="Work it out"></label>`).join('')}
       <label class="f">Style<select data-ps="style">${opt(Object.entries(STYLES).map(([k, v]) => [k, v[0]]), s.style)}</select></label><label class="f">Review days after a test<input type="number" min="0" max="3" data-ps="review" value="${s.review}"></label><label class="f">Test day<select data-ps="testDay">${opt([['', 'Any day']].concat(WD.map((w, i) => [i, w])), s.testDay)}</select></label><label class="f">Sessions with you<select data-ps="session">${opt([['0', 'Not in the plan'], ['1', 'Every week'], ['2', 'Every 2 weeks'], ['nbme', 'After each test']], s.session)}</select></label>
       ${two ? `<label class="f">Both exams<select data-ps="overlap">${opt([[0, 'One after the other'], [25, 'A quarter of the time on the second'], [50, 'Half and half']], s.overlap)}</select></label>` : ''}${s.exams.map((e, i) => +e.step === 3 ? `<label class="f">CCS cases left<input type="number" min="0" data-pe="${i}.ccs" value="${e.ccs}"></label>` : '').join('')}</div>
-      <label class="gdk"><input type="checkbox" data-ps="hy"${s.hy ? ' checked' : ''}><span>The Match Guy HY slides at the start of each system</span></label><label class="gdk"><input type="checkbox" data-ps="tmg"${s.tmg ? ' checked' : ''}><span>Has the crash course videos</span></label>
+      <label class="gdk"><input type="checkbox" data-ps="hy"${s.hy ? ' checked' : ''}><span>The Match Guy HY slides at the start of each system</span></label><label class="gdk"><input type="checkbox" data-ps="tmg"${s.tmg ? ' checked' : ''}><span>Has the crash course videos</span></label>${s.tmg ? `<label class="f">The videos end on<input type="date" data-ps="vend" value="${s.vend || ''}" min="${s.start}"></label>` : ''}${s.exams.some(e => +e.step === 1) ? `<label class="gdk"><input type="checkbox" data-ps="sk"${s.sk ? ' checked' : ''}><span>Sketchy, 3 videos at the end of the day after the course</span></label>` : ''}
       ${isNew ? `<label class="gdk"><input type="checkbox" data-pf="move"${F.move ? ' checked' : ''}><span>The student can change the plan</span></label><label class="f">Private note<textarea data-pf="note" rows="2" placeholder="Only you see this">${esc(F.note)}</textarea></label>` : ''}</div></details>`;
   }
   /* ---------- the preview ---------- */
-  function lineOf(o) { const q = (o.q || 0) + (o.redo || 0) + (o.again || 0) + (o.b || 0) + (o.side || []).reduce((a, x) => a + x.q, 0); return o.kind === 'exam' ? `<b>${o.exam} exam</b>` : o.gap ? 'Rest' : o.kind === 'off' ? '<span class="muted">Off</span>' : o.kind === 'test' ? `<b>${esc(o.tests.join(' + '))}</b>` : o.kind === 'rest' ? 'Light day' : [o.kind === 'review' ? 'Review the test' : '', o.sys.map(x => `${x.q} ${esc(x.n)}`).join(', '), o.rnd ? o.rnd + ' random' : '', o.inc + o.redo ? o.inc + o.redo + ' incorrects' : '', o.again ? o.again + ' second pass' : '', (o.side || []).map(x => `${x.q} ${esc(x.n)}`).join(', '), o.b ? o.b + ' ' + STEPS[F.s.exams[1].step].n : '', o.ccs ? o.ccs + ' CCS' : ''].filter(Boolean).join(', ') || String(q); }
+  function lineOf(o) { const q = (o.q || 0) + (o.redo || 0) + (o.again || 0) + (o.b || 0) + (o.side || []).reduce((a, x) => a + x.q, 0); const vd = o.vid && F.s.tmg && +F.s.exams[o.seg].step === 1 ? 'Video: ' + esc(o.vid) + ', ' : ''; return o.kind === 'exam' ? `<b>${o.exam} exam</b>` : o.gap ? 'Rest' : o.kind === 'off' ? '<span class="muted">Off</span>' : o.kind === 'test' ? `<b>${esc(o.tests.join(' + '))}</b>` : o.kind === 'rest' ? 'Light day' : vd + [o.kind === 'review' ? 'Review the test' : '', o.sys.map(x => `${x.q} ${esc(x.n)}`).join(', '), o.rnd ? o.rnd + ' random' : '', o.inc + o.redo ? o.inc + o.redo + ' incorrects' : '', o.again ? o.again + ' second pass' : '', (o.side || []).map(x => `${x.q} ${esc(x.n)}`).join(', '), o.b ? o.b + ' ' + STEPS[F.s.exams[1].step].n : '', o.ccs ? o.ccs + ' CCS' : ''].filter(Boolean).join(', ') || String(q); }
   function preview(isNew) {
     const s = F.s, bad = wrong(); if (bad) { P = null; return `<h2>${bad}</h2><p class="muted">The plan shows up here as you fill this in.</p>`; }
     P = PE.build(view(s)); const G = P.segs, days = 7 - s.off.length, two = G.length > 1, day = g => g.qDay + g.bDay, wks = [], q = o => (o.q || 0) + (o.redo || 0) + (o.again || 0) + (o.b || 0) + (o.side || []).reduce((a, x) => a + x.q, 0);
@@ -3020,6 +3123,7 @@ return { build, newState, newExam, fitDate, add, diff, STEPS, STYLES, wd };
       if (g.unfinished > 0 && +e.pace) W.push(`<div class="gdy"><b>${n}${num(g.unfinished)} questions are left over at ${e.pace} a day</b><button type="button" class="btn sm" data-pm="fix" data-v="pace.${i}">Work it out for me</button></div>`);
       else if (g.use > 1.02) { const d = PE.fitDate(view(s), i), m = d && (i ? IN2 : IN1).find(([a]) => a > (e.in || 0) && inDate(i ? s.exams[0].date : s.start, a) >= d); W.push(`<div class="gdy"><b>${n}${n ? 'too' : 'Too'} much for the time</b><span>It needs ${Math.round(g.hours / g.studyDays * g.use * 2) / 2} hours a day and there are ${Math.round(g.hours / g.studyDays * 2) / 2}.</span><span class="row" style="gap:8px;margin-top:6px">${d ? `<button type="button" class="btn sm" data-pm="fix" data-v="${m ? 'in' : 'date'}.${i}.${m ? m[0] : d}">${m ? 'Make it ' + m[1] : 'Move it to ' + fs(d)}</button>` : ''}<button type="button" class="btn sm" data-pm="fix" data-v="cut.${i}">Drop ${num(Math.max(0, g.total - g.cap))} questions</button></span></div>`); }
       else if (g.spare > 20 && !+e.pace) { const m = e.in && (i ? IN2 : IN1).find(([a]) => { if (a >= e.in) return; const c = JSON.parse(JSON.stringify(s)); c.exams[i].in = a; dates({ s: c }); return PE.build(view(c)).segs[i].use < .8; }); W.push(`<div class="pmo"><b>${n || ''}${n ? 'all' : 'All'} questions are done once by ${fs(g.doneBy)}</b><span>The rest is incorrects and a second pass.</span><span class="row" style="gap:8px;margin-top:6px">${m ? `<button type="button" class="btn sm" data-pm="fix" data-v="in.${i}.${m[0]}">${m[1][0].toUpperCase() + m[1].slice(1)} is enough</button>` : ''}${g.enough > 4 ? `<button type="button" class="btn sm" data-pm="fix" data-v="spread.${i}">Spread them: ${g.enough} a day</button>` : ''}</span></div>`); }
+      (g.msg || []).length && W.push(`<div class="pmo">${n ? `<b>${n.slice(0, -2)}</b>` : ''}${g.msg.map(m => `<span>${esc((m[0].toUpperCase() + m.slice(1)).replace(/\d{4}-\d\d-\d\d/g, fs))}.</span>`).join('')}</div>`);
       if (g.left.length) W.push(`<p class="small muted" style="margin:0">${n}${n ? 'no' : 'No'} room for ${esc(g.left.join(', '))}.</p>`); });
     const T = G.flatMap(g => g.testDays.map(d => [d, g.tests[d].join(' + '), g])), old = isNew ? [] : S.data.plan.filter(x => x.date >= s.start && !x.done && !Number(x.doneQ) && !x.eventId && !x.startTime);
     return `<h2>${day(G[0])} questions a day${two && day(G[1]) !== day(G[0]) ? `, then ${day(G[1])}` : ''}</h2><p class="muted" style="margin:2px 0 0">${pl(days, 'day')} a week. ${G.map(g => `${STEPS[g.ex.step].n} ${g.ex.in ? 'around ' : 'on '}${fs(g.to)}, ${Math.round(g.T / 7)} weeks`).join('. ')}.</p>
@@ -3074,7 +3178,7 @@ return { build, newState, newExam, fitDate, add, diff, STEPS, STYLES, wd };
     if (d.pk) { F.talk[d.pk] = v; t.style.height = 'auto'; t.style.height = Math.max(44, t.scrollHeight + 2) + 'px'; return keepF(); }
     if (d.pt) { const [i, k] = d.pt.split('.'); s.exams[i].tests[k].score = String(v).slice(0, 12); return keepF(); }
     if (d.if) { const [i, k] = d.if.split('.'); s.ifs[i][k] = t.type === 'number' ? Math.max(1, Math.min(300, Math.round(+v || 1))) : typeof v === 'string' ? v.slice(0, 160) : v; }
-    else if (d.ps) { s[d.ps] = t.type === 'number' ? Math.min(16, Math.max(0, +v || 0)) : v; if (d.ps === 'start') { if (!good(v)) return; dates(F); } }
+    else if (d.ps) { if (d.ps === 'tmg') setTimeout(() => draw(true), 0); s[d.ps] = t.type === 'number' ? Math.min(16, Math.max(0, +v || 0)) : v; if (d.ps === 'start') { if (!good(v)) return; dates(F); } }
     else if (d.pe) { const [i, k] = d.pe.split('.'); s.exams[i][k] = k === 'date' ? v : Math.min(k === 'pace' ? 195 : 999, Math.max(0, +v || 0)); if (k === 'date') { if (!good(v)) return; dates(F); } }
     else if (d.pr) { const [i, k, f] = d.pr.split('.'), x = s.exams[i].res[k]; x[f] = f === 'q' ? Math.min(20000, Math.max(0, Math.round(+v || 0))) : f === 'per' ? Math.min(200, Math.max(1, Math.round(+v || 20))) : v; if (f === 'per') x.by = ''; if (f === 'how') { if (v === 'later' && !x.from) x.from = laterFrom(+i); return draw(true); } }
     else return; clearTimeout(draw.t); draw.t = setTimeout(() => draw(false), 120);
